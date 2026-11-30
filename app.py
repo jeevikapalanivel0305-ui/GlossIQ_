@@ -13,7 +13,7 @@ from datetime import datetime
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from backend.purview_connector import PurviewConnector
 from backend.databricks_unity_connector import DatabricksUnityConnector
-from backend.fabric_sql_connector import FabricSqlConnector, device_code_credential, SQL_SCOPE as FABRIC_SQL_SCOPE
+from backend.fabric_sql_connector import FabricSqlConnector, DeviceCodeSignIn, SQL_SCOPE as FABRIC_SQL_SCOPE
 from backend.ai_recommender import generate_glossary_suggestions
 from backend.internal_governance import generate_internal_governance
 from backend.governance_engine import GovernanceEngine
@@ -485,9 +485,10 @@ _SAVED_CHUNKS = 8     # glossiq_saved_0 .. _7
 
 def _cookie(name):
     try:
-        return st.context.cookies.get(name)
+        value = st.context.cookies.get(name)
     except Exception:
         return None
+    return value if isinstance(value, str) else None
 
 
 def _queue_cookie(name, value, days):
@@ -2218,6 +2219,84 @@ def _fabric_sql_connected(new, msg, credential=None):
     st.rerun()
 
 
+
+# Remembered Fabric SQL connection: kept per GlossIQ user on the server and in that user's browser
+# (Streamlit Cloud wipes the server disk on redeploy), both encrypted with _cred_key(). For device code
+# it holds the sign-in token cache (refresh token, no password); for an app registration, the settings.
+_FABRIC_COOKIE, _FABRIC_DAYS, _FABRIC_CHUNKS = "glossiq_fabric", 90, 4
+
+
+def _fabric_signin_remember(settings, signin=None):
+    email = st.session_state.get("logged_in_email", "")
+    if not email:
+        return
+    record = {"settings": settings, "cache": signin.export_cache() if signin else None}
+    credential_store.remember_signin("fabric_sql", email, record, _cred_key())
+    value = credential_store.seal({email: record}, _cred_key())
+    chunks = [value[i:i + _COOKIE_MAX] for i in range(0, len(value), _COOKIE_MAX)]
+    if len(chunks) > _FABRIC_CHUNKS:
+        print(f"GlossIQ: Fabric sign-in too large for the browser ({len(value)} bytes); kept on the server only")
+        chunks = []
+    for i in range(_FABRIC_CHUNKS):
+        _queue_cookie(f"{_FABRIC_COOKIE}_{i}", chunks[i] if i < len(chunks) else "", _FABRIC_DAYS)
+
+
+def _fabric_signin_recall():
+    """The remembered Fabric SQL connection of the signed-in user, from the server or else the browser."""
+    email = st.session_state.get("logged_in_email", "")
+    if not email:
+        return None
+    record = credential_store.recall_signin("fabric_sql", email, _cred_key())
+    if record:
+        return record
+    parts = []
+    for i in range(_FABRIC_CHUNKS):
+        part = _cookie(f"{_FABRIC_COOKIE}_{i}")
+        if not part:
+            break
+        parts.append(part)
+    record = (credential_store.unseal("".join(parts), _cred_key()) or {}).get(email) if parts else None
+    if record:   # copy back to the server (e.g. after a redeploy)
+        credential_store.remember_signin("fabric_sql", email, record, _cred_key())
+    return record
+
+
+def _fabric_signin_forget():
+    credential_store.forget_signin("fabric_sql", st.session_state.get("logged_in_email", ""))
+    for i in range(_FABRIC_CHUNKS):
+        _queue_cookie(f"{_FABRIC_COOKIE}_{i}", "", 0)
+
+
+def _fabric_sql_reconnect():
+    """Once per session: reconnect with the remembered connection, without asking to sign in."""
+    if st.session_state.get("fabric_sql_connected") or st.session_state.get("_fabric_sql_restore_tried"):
+        return
+    st.session_state["_fabric_sql_restore_tried"] = True
+    record = _fabric_signin_recall()
+    if not record or not record.get("settings"):
+        return
+    settings = record["settings"]
+    try:
+        if settings.get("auth") == _FSQL_DEVICE:
+            signin = DeviceCodeSignIn(settings.get("tenant_id"), record.get("cache"))
+            signin.get_token(FABRIC_SQL_SCOPE)    # silent; fails if the sign-in expired
+            st.session_state.fabric_sql_credential = signin
+            _fabric_signin_remember(settings, signin)   # keep the refreshed token
+            who = signin.username
+        else:
+            ok, msg = FabricSqlConnector(**{f: settings.get(f, "") for f in _FSQL_FIELDS}).test_connection()
+            if not ok:
+                raise RuntimeError(msg)
+            st.session_state.pop("fabric_sql_credential", None)
+            who = "the app registration"
+    except Exception as e:
+        st.session_state["fabric_sql_restore_error"] = FabricSqlConnector._explain(e)
+        return
+    st.session_state.fabric_sql_creds = settings
+    st.session_state.fabric_sql_connected = True
+    st.session_state.fabric_sql_msg = f"Connected to {settings.get('database')} as {who or 'you'} (remembered sign-in)."
+
+
 def render_fabric_sql_tab():
     render_dashboard_header("Fabric SQL")
     st.markdown('<div class="workbench-header"><div class="accent-line"></div><h1 class="workbench-title">Fabric SQL</h1>'
@@ -2225,10 +2304,16 @@ def render_fabric_sql_tab():
                 'use it in Glossary AI. Temporary source while Microsoft Purview is unavailable; read-only.</p></div>',
                 unsafe_allow_html=True)
 
+    if st.session_state.get("fabric_sql_connected") and (st.session_state.get("fabric_sql_creds") or {}).get(
+            "auth") == _FSQL_DEVICE and not st.session_state.get("fabric_sql_credential"):
+        st.session_state.fabric_sql_connected = False   # settings came back from the cookie, sign-in didn't
+    with st.spinner("Reconnecting to Fabric SQL…"):
+        _fabric_sql_reconnect()
     creds = _fabric_sql_creds()
     connected = bool(st.session_state.get("fabric_sql_connected"))
-    if connected and creds["auth"] == _FSQL_DEVICE and not st.session_state.get("fabric_sql_credential"):
-        connected = st.session_state.fabric_sql_connected = False   # after a refresh: sign in again
+    _restore_err = st.session_state.pop("fabric_sql_restore_error", None)
+    if _restore_err and not connected:
+        st.warning(f"Couldn't reconnect with your remembered sign-in. {_restore_err}")
 
     # ── Connection ────────────────────────────────────────────────────────────
     with st.expander("Connection" + (f" — {creds['database']}" if connected else ""), expanded=not connected):
@@ -2257,8 +2342,8 @@ def render_fabric_sql_tab():
                                               type="primary", use_container_width=True)
         if auth == _FSQL_DEVICE:
             st.caption("You'll get a code to enter at microsoft.com/devicelogin. Your account needs access to the "
-                       "database (a role in the Fabric workspace, or a user in the database). After a page refresh "
-                       "you sign in again.")
+                       "database (a role in the Fabric workspace, or a user in the database). You stay signed in for "
+                       "later sessions until you click Disconnect (or about 90 days without use).")
         else:
             st.caption("The app registration needs access to the database: a role in the Fabric workspace, or in the "
                        "database `CREATE USER [app name] FROM EXTERNAL PROVIDER` plus `db_datareader`. The Fabric tenant "
@@ -2273,18 +2358,19 @@ def render_fabric_sql_tab():
                     code_box.info(f"**Sign in to continue:** open {url} in your browser, enter the code "
                                   f"**{code}** and sign in with your work account. This page continues by itself.")
 
-                credential = device_code_credential(tenant_id, _show_code)
                 with st.spinner("Waiting for you to sign in…"):
                     try:
                         # Sign in here, on the page's own thread, so the code can be shown; the driver then
                         # reuses the cached token.
-                        credential.get_token(FABRIC_SQL_SCOPE)
+                        credential = DeviceCodeSignIn(tenant_id)
+                        credential.sign_in(_show_code)
                         ok, msg = FabricSqlConnector(server, database, tenant_id,
                                                      credential=credential).test_connection()
                     except Exception as e:
                         ok, msg = False, FabricSqlConnector._explain(e)
                 code_box.empty()
                 if ok:
+                    _fabric_signin_remember(new, credential)
                     _fabric_sql_connected(new, msg, credential)
                 st.error(msg)
             else:
@@ -2292,6 +2378,7 @@ def render_fabric_sql_tab():
                     ok, msg = FabricSqlConnector(server, database, tenant_id, client_id, client_secret).test_connection()
                 if ok:
                     st.session_state.pop("fabric_sql_credential", None)
+                    _fabric_signin_remember(new)
                     _fabric_sql_connected(new, msg)
                 st.error(msg)
 
@@ -2307,6 +2394,7 @@ def render_fabric_sql_tab():
             st.session_state.fabric_sql_connected = False
             for k in ("fabric_sql_creds", "fabric_sql_credential"):
                 st.session_state.pop(k, None)
+            _fabric_signin_forget()
             _fabric_sql_reset_browse()
             _remember_session()
             st.rerun()

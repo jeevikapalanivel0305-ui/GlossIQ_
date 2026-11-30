@@ -30,3 +30,5 @@ scratch/
 backend/saved_connections.json
 backend/saved_connections.json.tmp
 backend/.credentials.key
+backend/remembered_signins.json
+backend/remembered_signins.json.tmp

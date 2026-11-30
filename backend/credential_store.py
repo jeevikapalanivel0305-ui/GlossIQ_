@@ -263,3 +263,40 @@ def unseal(token, key=None, max_age=None):
         return json.loads(_fernet(key).decrypt(token.encode(), ttl=max_age))
     except (InvalidToken, ValueError, TypeError):
         return None
+
+
+# ── Remembered sign-ins (e.g. Fabric SQL), one per user, encrypted with the server key ─────────
+SIGNIN_PATH = os.path.join(_DIR, "remembered_signins.json")
+
+
+def _load_signins():
+    try:
+        with open(SIGNIN_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def _write_signins(data):
+    tmp = SIGNIN_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, SIGNIN_PATH)
+
+
+def remember_signin(kind, user, record, key=None):
+    """Keep `record` (JSON-able, e.g. settings + token cache) for this user, encrypted."""
+    data = _load_signins()
+    data.setdefault(kind, {})[(user or "").lower()] = seal(record, key)
+    _write_signins(data)
+
+
+def recall_signin(kind, user, key=None):
+    """The record kept by remember_signin(), or None."""
+    return unseal(_load_signins().get(kind, {}).get((user or "").lower()), key)
+
+
+def forget_signin(kind, user):
+    data = _load_signins()
+    if data.get(kind, {}).pop((user or "").lower(), None) is not None:
+        _write_signins(data)

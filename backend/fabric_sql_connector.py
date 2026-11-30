@@ -32,22 +32,71 @@ def _brace(value):
 SQL_SCOPE = "https://database.windows.net/.default"
 
 
-def device_code_credential(tenant_id, show_code):
-    """Credential that signs in as the person using GlossIQ: show_code(url, code) is called with the
-    sign-in page and code to enter there. Keep the returned object for the session: it caches the token."""
-    from azure.identity import DeviceCodeCredential
+# Public client used for the device-code sign-in (Microsoft's Azure CLI app, pre-authorised for Azure SQL)
+_PUBLIC_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46"
 
-    def _prompt(verification_uri, user_code, expires_on):
-        show_code(verification_uri, user_code)
 
-    return DeviceCodeCredential(tenant_id=(tenant_id or "").strip() or None, prompt_callback=_prompt,
-                                timeout=600)
+class DeviceCodeSignIn:
+    """Sign-in as the person using GlossIQ with a device code, usable as a token_provider.
+
+    Its MSAL token cache can be exported (refresh token + account only, no access tokens) and
+    loaded again later, so a person who signed in once is reconnected without a new code until
+    the refresh token expires (about 90 days of no use) or is revoked."""
+
+    def __init__(self, tenant_id, cache_blob=None):
+        import msal
+        self.tenant_id = (tenant_id or "").strip()
+        self.cache = msal.SerializableTokenCache()
+        if cache_blob:
+            self.cache.deserialize(cache_blob)
+        self.app = msal.PublicClientApplication(
+            _PUBLIC_CLIENT_ID, token_cache=self.cache,
+            authority=f"https://login.microsoftonline.com/{self.tenant_id or 'organizations'}")
+
+    def sign_in(self, show_code, timeout=600):
+        """Ask for a device code, call show_code(url, code), wait until the person signs in."""
+        import time
+        flow = self.app.initiate_device_flow(scopes=[SQL_SCOPE])
+        if "user_code" not in flow:
+            raise RuntimeError(f"device code sign-in could not start: {flow.get('error_description') or flow}")
+        show_code(flow["verification_uri"], flow["user_code"])
+        flow["expires_at"] = min(flow.get("expires_at", time.time() + timeout), time.time() + timeout)
+        result = self.app.acquire_token_by_device_flow(flow)
+        if "access_token" not in result:
+            raise RuntimeError(f"device code sign-in failed: {result.get('error')} "
+                               f"{(result.get('error_description') or '')[:300]}")
+        return result
+
+    @property
+    def username(self):
+        accounts = self.app.get_accounts()
+        return accounts[0].get("username", "") if accounts else ""
+
+    def get_token(self, *scopes, **kwargs):
+        """Token for Azure SQL from the cache (refreshed silently); raises if a new sign-in is needed."""
+        import time
+        from azure.core.credentials import AccessToken
+        accounts = self.app.get_accounts()
+        if not accounts:
+            raise RuntimeError("expired_token: not signed in")
+        result = self.app.acquire_token_silent(list(scopes) or [SQL_SCOPE], account=accounts[0])
+        if not result or "access_token" not in result:
+            raise RuntimeError("expired_token: the saved sign-in has expired")
+        return AccessToken(result["access_token"], int(time.time()) + int(result.get("expires_in", 3600)))
+
+    def export_cache(self):
+        """The token cache without access/ID tokens (they are short-lived and large)."""
+        import json
+        data = json.loads(self.cache.serialize() or "{}")
+        for section in ("AccessToken", "IdToken"):
+            data.pop(section, None)
+        return json.dumps(data, separators=(",", ":"))
 
 
 class FabricSqlConnector:
     def __init__(self, server, database, tenant_id, client_id="", client_secret="", credential=None):
         """Sign in with an app registration (client_id + client_secret), or pass `credential`,
-        e.g. from device_code_credential(), to sign in as a person."""
+        e.g. a DeviceCodeSignIn, to sign in as a person."""
         self.server = normalize_server(server)
         self.database = (database or "").strip()
         self.tenant_id = (tenant_id or "").strip()
@@ -85,6 +134,8 @@ class FabricSqlConnector:
             hint = "The tenant ID is wrong."
         elif "aadsts700016" in low:
             hint = "The client ID is wrong, or the app isn't in this tenant."
+        elif "saved sign-in has expired" in low or "not signed in" in low:
+            hint = "Your saved sign-in has expired. Click Sign in & Connect to sign in again."
         elif "device code" in low or "authorization_pending" in low or "expired_token" in low or "aadsts70016" in low:
             hint = "The sign-in with your account wasn't completed in time. Click Sign in again and enter the code."
         elif "acquire token" in low:
