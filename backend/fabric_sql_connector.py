@@ -5,8 +5,9 @@ Reads table and column metadata from a SQL database in Microsoft Fabric, or from
 analytics endpoint of a Lakehouse or Warehouse. Read-only: it only runs SELECT queries on
 INFORMATION_SCHEMA and sys catalog views, never on table data.
 
-Signs in as a Microsoft Entra service principal (tenant ID, client ID, client secret) through
-mssql-python, Microsoft's driver that ships its own ODBC layer (no separate install, works on
+Signs in either as the person using GlossIQ (device code: they enter a code at
+microsoft.com/devicelogin) or as a Microsoft Entra service principal (tenant ID, client ID,
+client secret), through mssql-python, Microsoft's driver that ships its own ODBC layer (no separate install, works on
 Streamlit Cloud). The service principal must be allowed into the database, e.g. a Fabric
 workspace role, or in the database:  CREATE USER [<app name>] FROM EXTERNAL PROVIDER;
                                      ALTER ROLE db_datareader ADD MEMBER [<app name>];
@@ -28,23 +29,43 @@ def _brace(value):
     return "{" + str(value).replace("}", "}}") + "}"
 
 
+SQL_SCOPE = "https://database.windows.net/.default"
+
+
+def device_code_credential(tenant_id, show_code):
+    """Credential that signs in as the person using GlossIQ: show_code(url, code) is called with the
+    sign-in page and code to enter there. Keep the returned object for the session: it caches the token."""
+    from azure.identity import DeviceCodeCredential
+
+    def _prompt(verification_uri, user_code, expires_on):
+        show_code(verification_uri, user_code)
+
+    return DeviceCodeCredential(tenant_id=(tenant_id or "").strip() or None, prompt_callback=_prompt,
+                                timeout=600)
+
+
 class FabricSqlConnector:
-    def __init__(self, server, database, tenant_id, client_id, client_secret):
+    def __init__(self, server, database, tenant_id, client_id="", client_secret="", credential=None):
+        """Sign in with an app registration (client_id + client_secret), or pass `credential`,
+        e.g. from device_code_credential(), to sign in as a person."""
         self.server = normalize_server(server)
         self.database = (database or "").strip()
         self.tenant_id = (tenant_id or "").strip()
         self.client_id = (client_id or "").strip()
         self.client_secret = (client_secret or "").strip()
+        self._credential = credential
 
     def _connect(self):
-        if not all([self.server, self.database, self.tenant_id, self.client_id, self.client_secret]):
-            raise ValueError("Server, database, tenant ID, client ID and client secret are all required.")
+        if not (self.server and self.database):
+            raise ValueError("Server and database are required.")
+        if self._credential is None and not all([self.tenant_id, self.client_id, self.client_secret]):
+            raise ValueError("Tenant ID, client ID and client secret are required, or sign in with your account.")
         try:
             import mssql_python
             from azure.identity import ClientSecretCredential
         except ImportError as e:
             raise RuntimeError(f"The Fabric SQL driver is not installed ({e}). Run: pip install mssql-python") from e
-        if getattr(self, "_credential", None) is None:   # reused, so its token is cached
+        if self._credential is None:   # reused, so its token is cached
             self._credential = ClientSecretCredential(self.tenant_id, self.client_id, self.client_secret)
         credential = self._credential
         conn_str = (f"Server={_brace('tcp:' + self.server + ',1433')};Database={_brace(self.database)};"
@@ -64,13 +85,15 @@ class FabricSqlConnector:
             hint = "The tenant ID is wrong."
         elif "aadsts700016" in low:
             hint = "The client ID is wrong, or the app isn't in this tenant."
+        elif "device code" in low or "authorization_pending" in low or "expired_token" in low or "aadsts70016" in low:
+            hint = "The sign-in with your account wasn't completed in time. Click Sign in again and enter the code."
         elif "acquire token" in low:
-            hint = "Signing in with the app registration failed. Check the tenant ID, client ID and secret."
+            hint = "Signing in failed. Check the tenant ID (and for an app registration, the client ID and secret)."
         elif "login failed" in low or "18456" in low:
-            hint = ("The service principal signed in but isn't allowed into this database. Give it a role in the "
-                    "Fabric workspace, or run CREATE USER [<app name>] FROM EXTERNAL PROVIDER in the database.")
+            hint = ("Signed in, but this account isn't allowed into the database. It needs access to the Fabric "
+                    "workspace or database (for an app: CREATE USER [<app name>] FROM EXTERNAL PROVIDER).")
         elif "4060" in low or "cannot open database" in low:
-            hint = "The database name is wrong, or the service principal can't open it."
+            hint = "The database name is wrong, or this account can't open it."
         elif "timeout" in low or "network" in low or "tcp provider" in low or "server was not found" in low:
             hint = "The server can't be reached. Check the server name (…database.fabric.microsoft.com) and network."
         else:

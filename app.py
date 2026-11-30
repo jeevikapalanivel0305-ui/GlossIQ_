@@ -13,7 +13,7 @@ from datetime import datetime
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from backend.purview_connector import PurviewConnector
 from backend.databricks_unity_connector import DatabricksUnityConnector
-from backend.fabric_sql_connector import FabricSqlConnector
+from backend.fabric_sql_connector import FabricSqlConnector, device_code_credential, SQL_SCOPE as FABRIC_SQL_SCOPE
 from backend.ai_recommender import generate_glossary_suggestions
 from backend.internal_governance import generate_internal_governance
 from backend.governance_engine import GovernanceEngine
@@ -570,7 +570,8 @@ def _restore_from_browser():
                     st.session_state.connector_creds.update(data["creds"])
                 if data.get("fabric_sql"):
                     st.session_state.fabric_sql_creds = data["fabric_sql"]
-                    st.session_state.fabric_sql_connected = True
+                    # an app registration reconnects by itself; a device-code sign-in is asked again
+                    st.session_state.fabric_sql_connected = data["fabric_sql"].get("auth") != "device_code"
                 _remember_session()   # slide the 7-day window
     email = st.session_state.get("logged_in_email", "")
     if email and st.session_state.get("_saved_imported_for") != email:
@@ -2168,6 +2169,8 @@ def _cell_str(row, *cols):
 # ══════════════════════════════════════════════════════════════════════════════
 _FSQL_FIELDS = ("server", "database", "tenant_id", "client_id", "client_secret")
 _FSQL_ALL = "All schemas"
+_FSQL_DEVICE, _FSQL_APP = "device_code", "service_principal"
+_FSQL_AUTH_LABELS = {_FSQL_DEVICE: "My account (device code)", _FSQL_APP: "App registration (service principal)"}
 _QUEUE_SOURCE_LABELS = {"databricks": "Databricks Unity Catalog", "fabric_sql": "Microsoft Fabric SQL"}
 
 
@@ -2177,20 +2180,42 @@ def _queue_source_label(table_meta):
 
 
 def _fabric_sql_creds():
-    """Active Fabric SQL connection: the one the user connected with, else [fabric_sql] in Streamlit secrets."""
+    """Active Fabric SQL settings {server, database, tenant_id, client_id, client_secret, auth}: the ones the
+    user connected with, else [fabric_sql] in Streamlit secrets. auth is device_code or service_principal."""
     c = st.session_state.get("fabric_sql_creds") or {}
-    if all(c.get(f) for f in _FSQL_FIELDS):
-        return c
+    if c.get("server") and c.get("database"):
+        return {**{f: c.get(f, "") for f in _FSQL_FIELDS}, "auth": c.get("auth") or _FSQL_APP}
     try:
         sec = dict(st.secrets.get("fabric_sql", {}) or {})
     except Exception:
         sec = {}
-    return {f: sec.get(f, "") for f in _FSQL_FIELDS}
+    out = {f: sec.get(f, "") for f in _FSQL_FIELDS}
+    out["auth"] = sec.get("auth") or (_FSQL_APP if out["client_id"] and out["client_secret"] else _FSQL_DEVICE)
+    return out
+
+
+def _fabric_sql_connector(creds):
+    kw = {f: creds.get(f, "") for f in _FSQL_FIELDS}
+    if creds.get("auth") == _FSQL_DEVICE:
+        return FabricSqlConnector(kw["server"], kw["database"], kw["tenant_id"],
+                                  credential=st.session_state.get("fabric_sql_credential"))
+    return FabricSqlConnector(**kw)
 
 
 def _fabric_sql_reset_browse():
     for k in ("fabric_sql_schemas", "fabric_sql_tables", "fabric_sql_selected"):
         st.session_state.pop(k, None)
+
+
+def _fabric_sql_connected(new, msg, credential=None):
+    st.session_state.fabric_sql_creds = new
+    st.session_state.fabric_sql_connected = True
+    st.session_state.fabric_sql_msg = msg
+    if credential is not None:
+        st.session_state.fabric_sql_credential = credential   # holds the signed-in token for this session
+    _fabric_sql_reset_browse()
+    _remember_session()   # keep the settings after a page refresh
+    st.rerun()
 
 
 def render_fabric_sql_tab():
@@ -2202,9 +2227,15 @@ def render_fabric_sql_tab():
 
     creds = _fabric_sql_creds()
     connected = bool(st.session_state.get("fabric_sql_connected"))
+    if connected and creds["auth"] == _FSQL_DEVICE and not st.session_state.get("fabric_sql_credential"):
+        connected = st.session_state.fabric_sql_connected = False   # after a refresh: sign in again
 
     # ── Connection ────────────────────────────────────────────────────────────
     with st.expander("Connection" + (f" — {creds['database']}" if connected else ""), expanded=not connected):
+        auth = st.radio("Sign in with", [_FSQL_DEVICE, _FSQL_APP], horizontal=True, key="fabric_sql_auth",
+                        index=0 if creds["auth"] == _FSQL_DEVICE else 1, format_func=_FSQL_AUTH_LABELS.get,
+                        help="My account: you sign in as yourself with a code at microsoft.com/devicelogin and use "
+                             "your own Fabric permissions. App registration: GlossIQ signs in with a client ID and secret.")
         with st.form("fabric_sql_form"):
             c1, c2 = st.columns(2)
             server = c1.text_input("Server", value=creds["server"], placeholder="xxxx.database.fabric.microsoft.com",
@@ -2212,32 +2243,60 @@ def render_fabric_sql_tab():
                                         "The SQL analytics endpoint of a Lakehouse or Warehouse also works.")
             database = c2.text_input("Database", value=creds["database"],
                                      help="The database name exactly as in the connection string.")
-            c3, c4 = st.columns(2)
-            tenant_id = c3.text_input("Tenant ID", value=creds["tenant_id"])
-            client_id = c4.text_input("Client ID", value=creds["client_id"],
-                                      help="Microsoft Entra app registration (service principal).")
-            client_secret = st.text_input("Client Secret", value=creds["client_secret"], type="password")
-            submitted = st.form_submit_button("Connect", type="primary", use_container_width=True)
-        st.caption("The app registration needs access to the database: a role in the Fabric workspace, or in the "
-                   "database `CREATE USER [app name] FROM EXTERNAL PROVIDER` plus `db_datareader`. The Fabric tenant "
-                   "setting \"Service principals can use Fabric APIs\" must allow it.")
+            if auth == _FSQL_DEVICE:
+                tenant_id = st.text_input("Tenant ID", value=creds["tenant_id"],
+                                          help="Your organisation's Microsoft Entra tenant (the one Fabric is in).")
+                client_id = client_secret = ""
+            else:
+                c3, c4 = st.columns(2)
+                tenant_id = c3.text_input("Tenant ID", value=creds["tenant_id"])
+                client_id = c4.text_input("Client ID", value=creds["client_id"],
+                                          help="Microsoft Entra app registration (service principal).")
+                client_secret = st.text_input("Client Secret", value=creds["client_secret"], type="password")
+            submitted = st.form_submit_button("Sign in & Connect" if auth == _FSQL_DEVICE else "Connect",
+                                              type="primary", use_container_width=True)
+        if auth == _FSQL_DEVICE:
+            st.caption("You'll get a code to enter at microsoft.com/devicelogin. Your account needs access to the "
+                       "database (a role in the Fabric workspace, or a user in the database). After a page refresh "
+                       "you sign in again.")
+        else:
+            st.caption("The app registration needs access to the database: a role in the Fabric workspace, or in the "
+                       "database `CREATE USER [app name] FROM EXTERNAL PROVIDER` plus `db_datareader`. The Fabric tenant "
+                       "setting \"Service principals can use Fabric APIs\" must allow it.")
         if submitted:
             new = {"server": server, "database": database, "tenant_id": tenant_id,
-                   "client_id": client_id, "client_secret": client_secret}
-            with st.spinner("Connecting to Fabric SQL…"):
-                ok, msg = FabricSqlConnector(**new).test_connection()
-            if ok:
-                st.session_state.fabric_sql_creds = new
-                st.session_state.fabric_sql_connected = True
-                st.session_state.fabric_sql_msg = msg
-                _fabric_sql_reset_browse()
-                _remember_session()   # keep this connection after a page refresh
-                st.rerun()
+                   "client_id": client_id, "client_secret": client_secret, "auth": auth}
+            if auth == _FSQL_DEVICE:
+                code_box = st.empty()
+
+                def _show_code(url, code):
+                    code_box.info(f"**Sign in to continue:** open {url} in your browser, enter the code "
+                                  f"**{code}** and sign in with your work account. This page continues by itself.")
+
+                credential = device_code_credential(tenant_id, _show_code)
+                with st.spinner("Waiting for you to sign in…"):
+                    try:
+                        # Sign in here, on the page's own thread, so the code can be shown; the driver then
+                        # reuses the cached token.
+                        credential.get_token(FABRIC_SQL_SCOPE)
+                        ok, msg = FabricSqlConnector(server, database, tenant_id,
+                                                     credential=credential).test_connection()
+                    except Exception as e:
+                        ok, msg = False, FabricSqlConnector._explain(e)
+                code_box.empty()
+                if ok:
+                    _fabric_sql_connected(new, msg, credential)
+                st.error(msg)
             else:
+                with st.spinner("Connecting to Fabric SQL…"):
+                    ok, msg = FabricSqlConnector(server, database, tenant_id, client_id, client_secret).test_connection()
+                if ok:
+                    st.session_state.pop("fabric_sql_credential", None)
+                    _fabric_sql_connected(new, msg)
                 st.error(msg)
 
     if not connected:
-        st.info("Enter the connection details and click **Connect** to browse tables.")
+        st.info("Enter the connection details and click **Sign in & Connect** (or **Connect**) to browse tables.")
         return
 
     s1, s2 = st.columns([4, 1])
@@ -2246,12 +2305,13 @@ def render_fabric_sql_tab():
     with s2:
         if st.button("Disconnect", use_container_width=True, key="fabric_sql_disconnect"):
             st.session_state.fabric_sql_connected = False
-            st.session_state.pop("fabric_sql_creds", None)
+            for k in ("fabric_sql_creds", "fabric_sql_credential"):
+                st.session_state.pop(k, None)
             _fabric_sql_reset_browse()
             _remember_session()
             st.rerun()
 
-    conn = FabricSqlConnector(**creds)
+    conn = _fabric_sql_connector(creds)
 
     # ── Browse ────────────────────────────────────────────────────────────────
     if "fabric_sql_schemas" not in st.session_state:
