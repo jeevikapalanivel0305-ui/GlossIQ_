@@ -3,3 +3,4 @@ pandas
 requests
 openai
 cryptography
+mssql-python

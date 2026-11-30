@@ -13,6 +13,7 @@ from datetime import datetime
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from backend.purview_connector import PurviewConnector
 from backend.databricks_unity_connector import DatabricksUnityConnector
+from backend.fabric_sql_connector import FabricSqlConnector
 from backend.ai_recommender import generate_glossary_suggestions
 from backend.internal_governance import generate_internal_governance
 from backend.governance_engine import GovernanceEngine
@@ -369,6 +370,7 @@ def render_sidebar():
         st.markdown('<div class="sidebar-category">Operations</div>', unsafe_allow_html=True)
         nav_button("Integrations & API", "power", "Integrations & API", "nav_Integrations")
         nav_button("Asset Search", "database", "Asset Search", "nav_Asset Search")
+        nav_button("Fabric SQL", "storage", "Fabric SQL", "nav_FabricSQL")
 
         st.markdown('<div class="sidebar-category">Governance</div>', unsafe_allow_html=True)
         nav_button("Glossary AI", "auto_awesome", "Glossary AI", "nav_Glossary AI")
@@ -503,7 +505,8 @@ def _remember_session():
     creds = st.session_state.get("connector_creds", {})
     defaults = {f"purview_{k}": v for k, v in (st.secrets.get("purview", {}) or {}).items()}
     keep = {k: v for k, v in creds.items() if k.startswith("purview_")}
-    payload = {"email": email, "creds": keep if any(keep.get(k) != defaults.get(k) for k in keep) else None}
+    payload = {"email": email, "creds": keep if any(keep.get(k) != defaults.get(k) for k in keep) else None,
+               "fabric_sql": st.session_state.get("fabric_sql_creds") if st.session_state.get("fabric_sql_connected") else None}
     _queue_cookie(_SESSION_COOKIE, credential_store.seal(payload, _cred_key()), _SESSION_DAYS)
 
 
@@ -565,6 +568,9 @@ def _restore_from_browser():
                 st.session_state.user_role = rec.get("role", "Reader")
                 if data.get("creds"):
                     st.session_state.connector_creds.update(data["creds"])
+                if data.get("fabric_sql"):
+                    st.session_state.fabric_sql_creds = data["fabric_sql"]
+                    st.session_state.fabric_sql_connected = True
                 _remember_session()   # slide the 7-day window
     email = st.session_state.get("logged_in_email", "")
     if email and st.session_state.get("_saved_imported_for") != email:
@@ -1386,7 +1392,7 @@ def render_review_tab():
         # If any connector is connected, also include AI Suggester entries
         # (AI suggestions are generated from connected connector data)
         if _connected_sources and decided:
-            _allowed_sources = set(_connected_sources + ["Snowflake", "AI Suggester", "Manual", "Data Steward", "Business User", "Imported"])
+            _allowed_sources = set(_connected_sources + ["Snowflake", "AI Suggester", "Manual", "Data Steward", "Business User", "Imported", "Microsoft Fabric SQL"])
             decided = [e for e in decided if e.get("source") in _allowed_sources]
 
         if not decided:
@@ -1728,6 +1734,8 @@ def render_lineage_tab():
             seen_src[src_id] = src
             if "databricks" in src.lower():
                 icon, cls = "🔷", "source"
+            elif "fabric" in src.lower():
+                icon, cls = "🟩", "source"
             else:  # Snowflake
                 icon, cls = "❄️", "source"
             lines.append(f'    {src_id}["{icon} {_mermaid_label(src)}"]')
@@ -2154,6 +2162,192 @@ def _cell_str(row, *cols):
             return s
     return ""
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# FABRIC SQL (temporary metadata source while Purview is unavailable)
+# ══════════════════════════════════════════════════════════════════════════════
+_FSQL_FIELDS = ("server", "database", "tenant_id", "client_id", "client_secret")
+_FSQL_ALL = "All schemas"
+_QUEUE_SOURCE_LABELS = {"databricks": "Databricks Unity Catalog", "fabric_sql": "Microsoft Fabric SQL"}
+
+
+def _queue_source_label(table_meta):
+    """Source name stored on queued terms for a tables_metadata entry."""
+    return _QUEUE_SOURCE_LABELS.get((table_meta or {}).get("source"), "MS Purview")
+
+
+def _fabric_sql_creds():
+    """Active Fabric SQL connection: the one the user connected with, else [fabric_sql] in Streamlit secrets."""
+    c = st.session_state.get("fabric_sql_creds") or {}
+    if all(c.get(f) for f in _FSQL_FIELDS):
+        return c
+    try:
+        sec = dict(st.secrets.get("fabric_sql", {}) or {})
+    except Exception:
+        sec = {}
+    return {f: sec.get(f, "") for f in _FSQL_FIELDS}
+
+
+def _fabric_sql_reset_browse():
+    for k in ("fabric_sql_schemas", "fabric_sql_tables", "fabric_sql_selected"):
+        st.session_state.pop(k, None)
+
+
+def render_fabric_sql_tab():
+    render_dashboard_header("Fabric SQL")
+    st.markdown('<div class="workbench-header"><div class="accent-line"></div><h1 class="workbench-title">Fabric SQL</h1>'
+                '<p class="workbench-desc">Read table and column metadata from a SQL database in Microsoft Fabric and '
+                'use it in Glossary AI. Temporary source while Microsoft Purview is unavailable; read-only.</p></div>',
+                unsafe_allow_html=True)
+
+    creds = _fabric_sql_creds()
+    connected = bool(st.session_state.get("fabric_sql_connected"))
+
+    # ── Connection ────────────────────────────────────────────────────────────
+    with st.expander("Connection" + (f" — {creds['database']}" if connected else ""), expanded=not connected):
+        with st.form("fabric_sql_form"):
+            c1, c2 = st.columns(2)
+            server = c1.text_input("Server", value=creds["server"], placeholder="xxxx.database.fabric.microsoft.com",
+                                   help="Fabric → your SQL database → Settings → Connection strings (the server part). "
+                                        "The SQL analytics endpoint of a Lakehouse or Warehouse also works.")
+            database = c2.text_input("Database", value=creds["database"],
+                                     help="The database name exactly as in the connection string.")
+            c3, c4 = st.columns(2)
+            tenant_id = c3.text_input("Tenant ID", value=creds["tenant_id"])
+            client_id = c4.text_input("Client ID", value=creds["client_id"],
+                                      help="Microsoft Entra app registration (service principal).")
+            client_secret = st.text_input("Client Secret", value=creds["client_secret"], type="password")
+            submitted = st.form_submit_button("Connect", type="primary", use_container_width=True)
+        st.caption("The app registration needs access to the database: a role in the Fabric workspace, or in the "
+                   "database `CREATE USER [app name] FROM EXTERNAL PROVIDER` plus `db_datareader`. The Fabric tenant "
+                   "setting \"Service principals can use Fabric APIs\" must allow it.")
+        if submitted:
+            new = {"server": server, "database": database, "tenant_id": tenant_id,
+                   "client_id": client_id, "client_secret": client_secret}
+            with st.spinner("Connecting to Fabric SQL…"):
+                ok, msg = FabricSqlConnector(**new).test_connection()
+            if ok:
+                st.session_state.fabric_sql_creds = new
+                st.session_state.fabric_sql_connected = True
+                st.session_state.fabric_sql_msg = msg
+                _fabric_sql_reset_browse()
+                _remember_session()   # keep this connection after a page refresh
+                st.rerun()
+            else:
+                st.error(msg)
+
+    if not connected:
+        st.info("Enter the connection details and click **Connect** to browse tables.")
+        return
+
+    s1, s2 = st.columns([4, 1])
+    with s1:
+        st.success(st.session_state.get("fabric_sql_msg") or f"Connected to {creds['database']}.")
+    with s2:
+        if st.button("Disconnect", use_container_width=True, key="fabric_sql_disconnect"):
+            st.session_state.fabric_sql_connected = False
+            st.session_state.pop("fabric_sql_creds", None)
+            _fabric_sql_reset_browse()
+            _remember_session()
+            st.rerun()
+
+    conn = FabricSqlConnector(**creds)
+
+    # ── Browse ────────────────────────────────────────────────────────────────
+    if "fabric_sql_schemas" not in st.session_state:
+        try:
+            with st.spinner("Loading schemas…"):
+                st.session_state.fabric_sql_schemas = conn.list_schemas()
+        except Exception as e:
+            st.error(f"Couldn't list schemas: {e}")
+            return
+    b1, b2, b3 = st.columns([2, 2, 1])
+    schema = b1.selectbox("Schema", [_FSQL_ALL] + st.session_state.fabric_sql_schemas, key="fabric_sql_schema")
+    keyword = b2.text_input("Table Keyword Filter", key="fabric_sql_keyword", placeholder="e.g. patient")
+    with b3:
+        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+        if st.button("List Tables", type="primary", use_container_width=True, key="fabric_sql_list"):
+            try:
+                with st.spinner("Listing tables…"):
+                    st.session_state.fabric_sql_tables = conn.list_tables(
+                        None if schema == _FSQL_ALL else schema, keyword.strip())
+            except Exception as e:
+                st.error(f"Couldn't list tables: {e}")
+
+    tables = st.session_state.get("fabric_sql_tables")
+    if tables is not None:
+        if not tables:
+            st.warning("No tables or views match that schema and keyword.")
+        else:
+            st.markdown(f"### Tables ({len(tables)})")
+            saved = set(st.session_state.get("fabric_sql_selected", []))
+            df = pd.DataFrame(tables)
+            df.insert(0, "Select", df["full_name"].isin(saved))
+            edited = st.data_editor(
+                df[["Select", "schema", "name", "table_type"]], key="fabric_sql_editor", hide_index=True,
+                use_container_width=True, disabled=["schema", "name", "table_type"],
+                column_config={"Select": st.column_config.CheckboxColumn("Select"),
+                               "schema": st.column_config.TextColumn("Schema"),
+                               "name": st.column_config.TextColumn("Table"),
+                               "table_type": st.column_config.TextColumn("Type")})
+            picked = (edited[edited["Select"]]["schema"] + "." + edited[edited["Select"]]["name"]).tolist()
+            st.session_state.fabric_sql_selected = picked
+            if st.button(f"Fetch Schemas ({len(picked)})", type="primary", disabled=not picked, key="fabric_sql_fetch"):
+                wanted = [t for t in tables if t["full_name"] in picked]
+                with st.spinner(f"Reading columns of {len(wanted)} table(s)…"):
+                    try:
+                        results = conn.get_columns_for([(t["schema"], t["name"]) for t in wanted])
+                    except Exception as e:
+                        results = None
+                        st.error(f"Couldn't read columns: {e}")
+                if results is not None:
+                    st.session_state.tables_metadata = {}
+                    for t in wanted:
+                        cols = results.get((t["schema"], t["name"]))
+                        if isinstance(cols, Exception) or not cols:
+                            st.warning(f"{t['full_name']}: {cols if isinstance(cols, Exception) else 'no columns'}")
+                            continue
+                        qn = f"{conn.server}/{conn.database}/{t['full_name']}"
+                        st.session_state.tables_metadata[f"fabricsql://{qn}"] = {
+                            "name": t["name"],
+                            "qualifiedName": qn,
+                            "columns": [c["name"] for c in cols],
+                            "column_guids": {c["name"]: c["name"] for c in cols},   # no Purview GUIDs
+                            "column_types": {c["name"]: c["data_type"] for c in cols},
+                            "column_descriptions": {c["name"]: c["description"] for c in cols if c["description"]},
+                            "source": "fabric_sql",
+                            "source_type": "Fabric SQL",
+                            "schema": t["schema"],
+                            "database": conn.database,
+                        }
+                    if st.session_state.tables_metadata:
+                        st.success(f"Columns read for {len(st.session_state.tables_metadata)} table(s).")
+
+    # ── Detected schemas → Glossary AI ────────────────────────────────────────
+    fabric_meta = {k: v for k, v in (st.session_state.get("tables_metadata") or {}).items()
+                   if v.get("source") == "fabric_sql"}
+    if fabric_meta:
+        st.markdown("### Detected Schemas")
+        for meta in fabric_meta.values():
+            with st.expander(f"{meta['schema']}.{meta['name']} — {len(meta['columns'])} columns", expanded=False):
+                st.dataframe(pd.DataFrame([{
+                    "Column": c, "Type": meta["column_types"].get(c, ""),
+                    "Existing description": meta["column_descriptions"].get(c, ""),
+                } for c in meta["columns"]]), hide_index=True, use_container_width=True)
+        has_history = PersistenceManager.has_stored_data(list(fabric_meta.keys()))
+        g1, g2 = st.columns(2)
+        with g1:
+            if st.button("Generate AI Suggestions", use_container_width=True, key="fabric_sql_generate",
+                         type="secondary" if has_history else "primary"):
+                st.session_state.selected_tab = "Glossary AI"
+                st.rerun()
+        with g2:
+            if st.button("Master Store", use_container_width=True, key="fabric_sql_master",
+                         type="primary" if has_history else "secondary", disabled=not has_history):
+                st.session_state.selected_tab = "Glossary Hub"
+                st.rerun()
+
+
 def render_glossary_tab():
     render_dashboard_header("Glossary AI")
     st.markdown('<div class="workbench-header"><div class="accent-line"></div><h1 class="workbench-title">Glossary AI</h1><p class="workbench-desc">AI-powered generation of formal Business terms and definitions</p></div>', unsafe_allow_html=True)
@@ -2396,13 +2590,13 @@ def render_glossary_tab():
                 st.warning("Please select at least one term to send to the Approval Queue.")
             else:
                 # Clear previous batch of the same source before adding the new one
-                _any_uc_rows = any(
-                    st.session_state.get('tables_metadata', {}).get(str(row.get("table_guid", "")), {}).get("source") == "databricks"
+                _row_sources = {
+                    _queue_source_label(st.session_state.get('tables_metadata', {}).get(str(row.get("table_guid", "")), {}))
                     for _, row in selected_df.iterrows()
-                )
-                _clear_src = "Databricks Unity Catalog" if _any_uc_rows else "MS Purview"
-                WorkflowManager.clear_ai_pending_from_queue(source=_clear_src)
-                WorkflowManager.clear_ai_suggested_terms(source=_clear_src)
+                }
+                for _clear_src in _row_sources:
+                    WorkflowManager.clear_ai_pending_from_queue(source=_clear_src)
+                    WorkflowManager.clear_ai_suggested_terms(source=_clear_src)
                 queued_count = 0
                 for _, row in selected_df.iterrows():
                     physical_term = _cell_str(row, "Physical Term", "related_column")
@@ -2421,7 +2615,7 @@ def render_glossary_tab():
                     if term_name:
                         # Detect whether the term came from a Databricks Unity Catalog table
                         _tbl_meta = st.session_state.get('tables_metadata', {}).get(str(row.get("table_guid", "")), {})
-                        _src = "Databricks Unity Catalog" if _tbl_meta.get("source") == "databricks" else "MS Purview"
+                        _src = _queue_source_label(_tbl_meta)
                         WorkflowManager.create_suggested_term(
                             term_name        = term_name,
                             definition       = definition,
@@ -4611,6 +4805,7 @@ def main():
     elif tab == "Lineage Map": render_lineage_tab()
     elif tab == "Conflict Detection": render_conflict_detection_tab()
     elif tab == "Asset Search": render_search_tab()
+    elif tab == "Fabric SQL": render_fabric_sql_tab()
     elif tab == "Glossary AI": render_glossary_tab()
     elif tab in ("Glossary Hub", "Master Glossary"): render_master_glossary_tab()
     elif tab == "Semantic Search": render_semantic_search_tab()
