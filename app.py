@@ -162,181 +162,239 @@ def _render_register_form():
                 st.rerun()
 
 
+_LOGIN_CSS = """
+<style>
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none; }
+[data-testid="stAppViewContainer"] { background: #F5F6F8; }
+[data-testid="stHeader"] { background: transparent; }
+.block-container { max-width: 1120px !important; padding-top: 3.25rem !important; padding-bottom: 2rem !important; }
+
+.gq-hero {
+    position: relative; overflow: hidden; min-height: 580px; display: flex; flex-direction: column;
+    padding: 44px 42px 32px; border-radius: 20px; color: #FFFFFF;
+    background: linear-gradient(155deg, #D50000 0%, #A80000 52%, #6B0000 100%);
+    box-shadow: 0 24px 48px -22px rgba(140, 0, 0, 0.55);
+}
+.gq-hero::before, .gq-hero::after { content: ""; position: absolute; border-radius: 50%; pointer-events: none; }
+.gq-hero::before { width: 260px; height: 260px; right: -90px; top: -90px; background: rgba(255,255,255,0.07); }
+.gq-hero::after  { width: 380px; height: 380px; right: -150px; bottom: -170px; background: rgba(255,255,255,0.06); }
+.gq-brand { display: flex; align-items: center; gap: 12px; font-size: 21px; font-weight: 700; letter-spacing: -0.01em; }
+.gq-mark {
+    width: 42px; height: 42px; border-radius: 11px; background: #FFFFFF; color: #C90000;
+    display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 22px;
+    box-shadow: 0 6px 14px -6px rgba(0,0,0,0.35);
+}
+.gq-brand small { display: block; font-size: 11px; font-weight: 600; letter-spacing: 0.14em; opacity: 0.75; }
+.gq-hero h1 {
+    color: #FFFFFF !important; font-size: 34px !important; line-height: 1.15 !important; font-weight: 700 !important;
+    letter-spacing: -0.02em; margin: 60px 0 14px !important; padding: 0 !important; max-width: 440px;
+}
+.gq-lead { color: rgba(255,255,255,0.86); font-size: 15.5px; line-height: 1.6; max-width: 430px; margin: 0; }
+.gq-features { list-style: none; padding: 0; margin: 34px 0 0; display: grid; gap: 18px; position: relative; z-index: 1; }
+.gq-features li { display: flex; gap: 14px; align-items: flex-start; margin: 0; }
+.gq-ic {
+    flex: none; width: 34px; height: 34px; border-radius: 10px; background: rgba(255,255,255,0.15);
+    display: flex; align-items: center; justify-content: center;
+}
+.gq-ic svg { width: 18px; height: 18px; stroke: #FFFFFF; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.gq-features b { display: block; font-size: 14.5px; font-weight: 600; color: #FFFFFF; }
+.gq-features span { display: block; font-size: 13.5px; line-height: 1.5; color: rgba(255,255,255,0.78); }
+.gq-foot { margin-top: auto; padding-top: 34px; font-size: 12.5px; color: rgba(255,255,255,0.7); position: relative; z-index: 1; }
+
+.st-key-login_card {
+    background: #FFFFFF; border: 1px solid #E6E8EC; border-radius: 20px; padding: 38px 38px 30px;
+    box-shadow: 0 16px 36px -20px rgba(17, 24, 39, 0.22);
+}
+.gq-card-head { margin-bottom: 14px; }
+.gq-card-head h2 { font-size: 25px !important; font-weight: 700 !important; color: #111827 !important;
+                   margin: 0 0 6px !important; padding: 0 !important; letter-spacing: -0.015em; }
+.gq-card-head p { font-size: 14px; color: #6B7280; margin: 0; line-height: 1.5; }
+.st-key-login_card [data-testid="stForm"] { border: none; padding: 0; }
+.st-key-login_card [data-baseweb="input"], .st-key-login_card [data-baseweb="select"] > div { border-radius: 10px; }
+.st-key-login_card h5 { font-size: 13px !important; font-weight: 600 !important; color: #374151 !important;
+                        text-transform: uppercase; letter-spacing: 0.06em; margin-top: 6px !important; }
+.st-key-login_card [data-testid="stFormSubmitButton"] button, .st-key-login_card button[kind="primary"] {
+    background-color: #C90000 !important; border-color: #C90000 !important; color: #FFFFFF !important;
+    border-radius: 10px !important; min-height: 44px; font-weight: 600 !important;
+}
+.st-key-login_card [data-testid="stFormSubmitButton"] button:hover, .st-key-login_card button[kind="primary"]:hover {
+    background-color: #A90000 !important; border-color: #A90000 !important;
+}
+.st-key-login_card button[kind="secondary"] { border-radius: 10px !important; }
+.st-key-login_card button[kind="tertiary"] { color: #6B7280 !important; }
+.st-key-login_card button[kind="tertiary"]:hover { color: #C90000 !important; }
+.gq-legal { text-align: center; font-size: 12px; color: #9CA3AF; margin-top: 18px; }
+
+@media (max-width: 900px) {
+    .block-container { padding-top: 1.25rem !important; }
+    .gq-hero { min-height: 0; padding: 22px 22px 24px; border-radius: 16px; }
+    .gq-hero h1 { font-size: 22px !important; margin: 18px 0 0 !important; }
+    .gq-features, .gq-foot, .gq-lead { display: none; }
+    .st-key-login_card { padding: 26px 20px 20px; border-radius: 16px; }
+}
+</style>
+"""
+
+_ICON = {
+    "spark": '<svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>',
+    "check": '<svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+    "send": '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h7"/><path d="M16 15l3 3-3 3"/><path d="M13 18h6"/></svg>',
+}
+
+_LOGIN_HERO = f"""
+<div class="gq-hero">
+  <div class="gq-brand"><div class="gq-mark">G</div><div>GlossIQ<small>GLOSSARY ENRICHER</small></div></div>
+  <h1>Turn raw columns into a trusted business glossary.</h1>
+  <p class="gq-lead">GlossIQ reads your tables, suggests business terms with AI, and publishes what your
+  stewards approve to the catalog your teams already use.</p>
+  <ul class="gq-features">
+    <li><div class="gq-ic">{_ICON['spark']}</div><div><b>AI-suggested terms</b>
+        <span>Business names, descriptions and classifications for every column.</span></div></li>
+    <li><div class="gq-ic">{_ICON['check']}</div><div><b>Human approval built in</b>
+        <span>Nothing is published until a steward approves it, with full history.</span></div></li>
+    <li><div class="gq-ic">{_ICON['send']}</div><div><b>Published where data lives</b>
+        <span>Terms land on each column in Microsoft Purview, Fabric or Databricks.</span></div></li>
+  </ul>
+  <div class="gq-foot">An iLink Systems data governance accelerator</div>
+</div>
+"""
+
+
+def _login_card_heading():
+    """Card title and subtitle for the current login step."""
+    proj = st.session_state.get("login_project")
+    if proj:
+        return "Sign in", f"to the <b>{_html.escape(proj['name'])}</b> project"
+    mode = st.session_state.get(f"login_top_mode_{st.session_state.get('_login_mode_ver', 0)}")
+    if mode == "Register as a new user" and not _ms_logged_in():
+        return "Create your account", "Register once, then sign in to your project."
+    return "Welcome to GlossIQ", "Choose your project and enter its passcode, or register as a new user."
+
+
 def render_login_page():
     """Login page: Microsoft sign-in, email + password sign-in, and self-registration (as Contributor)."""
-    st.markdown("""
-        <style>
-        [data-testid="stSidebar"] { display: none; }
-        .login-container {
-            max-width: 400px;
-            margin: 80px auto;
-            padding: 40px;
-            border-radius: 12px;
-            border: 1px solid #E5E7EB;
-            background: white;
-            box-shadow: 0 4px 24px rgba(0,0,0,0.06);
-        }
-        .login-header {
-            text-align: center;
-            margin-bottom: 32px;
-        }
-        .login-header h1 {
-            font-size: 24px;
-            font-weight: 700;
-            color: #111827;
-            margin: 0;
-        }
-        .login-header p {
-            font-size: 13px;
-            color: #6B7280;
-            margin-top: 8px;
-        }
-        .login-brand {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 10px;
-            margin-bottom: 16px;
-        }
-        div[data-testid="stForm"] [data-testid="stFormSubmitButton"] button,
-        div[data-testid="stForm"] button[kind="primary"] {
-            background-color: #C90000 !important;
-            border-color: #C90000 !important;
-            color: #FFFFFF !important;
-        }
-        div[data-testid="stForm"] [data-testid="stFormSubmitButton"] button:hover,
-        div[data-testid="stForm"] button[kind="primary"]:hover {
-            background-color: #A90000 !important;
-            border-color: #A90000 !important;
-            color: #FFFFFF !important;
-        }
-        </style>
-    """, unsafe_allow_html=True)
+    st.markdown(_LOGIN_CSS, unsafe_allow_html=True)
+    hero, card = st.columns([1.08, 1], gap="large", vertical_alignment="center")
+    with hero:
+        st.markdown(_LOGIN_HERO, unsafe_allow_html=True)
+    with card:
+        with st.container(key="login_card"):
+            title, sub = _login_card_heading()
+            st.markdown(f'<div class="gq-card-head"><h2>{title}</h2><p>{sub}</p></div>', unsafe_allow_html=True)
+            _render_login_card()
+        st.markdown('<div class="gq-legal">Access is limited to registered users of your organisation.</div>',
+                    unsafe_allow_html=True)
 
-    col1, col2, col3 = st.columns([1, 1.5, 1])
-    with col2:
-        st.markdown("""
-            <div class="login-container">
-                <div class="login-header">
-                    <div class="login-brand">
-                        <div style="background:#CC0000; width:38px; height:38px; border-radius:8px; display:flex; align-items:center; justify-content:center; color:white; font-weight:800; font-size:20px;">G</div>
-                        <span style="font-size:22px; font-weight:700; color:#111827;">GlossIQ</span>
-                    </div>
-                    <p>Sign in or register to continue</p>
-                </div>
-            </div>
-        """, unsafe_allow_html=True)
 
-        _err = st.session_state.pop("_login_error", None)
-        if _err:
-            st.error(_err)
+def _render_login_card():
+    _err = st.session_state.pop("_login_error", None)
+    if _err:
+        st.error(_err)
 
-        # New users register with GlossIQ first; then they choose a project and sign in
-        if st.session_state.pop("_switch_to_signin", False):   # a new widget key resets the switch to Sign in
-            st.session_state["_login_mode_ver"] = st.session_state.get("_login_mode_ver", 0) + 1
-        if not _ms_logged_in() and not st.session_state.get("login_project"):
-            _top = st.segmented_control("Account", ["Sign in", "Register as a new user"], default="Sign in",
-                                        key=f"login_top_mode_{st.session_state.get('_login_mode_ver', 0)}",
-                                        label_visibility="collapsed", width="stretch") or "Sign in"
-            if _top != "Sign in":
-                _render_register_form()
-                return
-        _done = st.session_state.pop("_registered_msg", None)
-        if _done:
-            st.success(_done)
-
-        # Step 1: project. Back from Microsoft, the project chosen before leaving is in a cookie.
-        proj = st.session_state.get("login_project")
-        if not proj and _ms_logged_in():
-            proj = _pending_project_from_cookie()
-            if proj:
-                st.session_state.login_project = proj
-        if not proj:
-            _render_project_step()
+    # New users register with GlossIQ first; then they choose a project and sign in
+    if st.session_state.pop("_switch_to_signin", False):   # a new widget key resets the switch to Sign in
+        st.session_state["_login_mode_ver"] = st.session_state.get("_login_mode_ver", 0) + 1
+    if not _ms_logged_in() and not st.session_state.get("login_project"):
+        _top = st.segmented_control("Account", ["Sign in", "Register as a new user"], default="Sign in",
+                                    key=f"login_top_mode_{st.session_state.get('_login_mode_ver', 0)}",
+                                    label_visibility="collapsed", width="stretch") or "Sign in"
+        if _top != "Sign in":
+            _render_register_form()
             return
+    _done = st.session_state.pop("_registered_msg", None)
+    if _done:
+        st.success(_done)
 
-        # Step 2: sign in to that project
-        p1, p2 = st.columns([3, 1], vertical_alignment="center")
-        with p1:
-            st.markdown(f"**Project:** {_html.escape(proj['name'])}" + (" *(new)*" if proj.get("new_hash") else ""))
-        with p2:
-            if st.button("Change", key="change_project_btn", use_container_width=True):
-                st.session_state.pop("login_project", None)
-                _queue_cookie(_PENDING_PROJECT_COOKIE, "", 0)
-                st.rerun()
+    # Step 1: project. Back from Microsoft, the project chosen before leaving is in a cookie.
+    proj = st.session_state.get("login_project")
+    if not proj and _ms_logged_in():
+        proj = _pending_project_from_cookie()
+        if proj:
+            st.session_state.login_project = proj
+    if not proj:
+        _render_project_step()
+        return
 
-        # Back from Microsoft sign-in: open the session (first time: registered as Contributor)
-        if _ms_logged_in():
-            _complete_microsoft_signin()
+    # Step 2: sign in to that project
+    p1, p2 = st.columns([3, 1], vertical_alignment="center")
+    with p1:
+        st.markdown(f"**Project:** {_html.escape(proj['name'])}" + (" *(new)*" if proj.get("new_hash") else ""))
+    with p2:
+        if st.button("Change", key="change_project_btn", use_container_width=True):
+            st.session_state.pop("login_project", None)
+            _queue_cookie(_PENDING_PROJECT_COOKIE, "", 0)
+            st.rerun()
 
-        if _ms_configured():
-            if st.button("Sign in with Microsoft", icon=":material/login:", type="primary",
-                         use_container_width=True, key="ms_login_btn"):
-                st.login("microsoft")
-            st.markdown("<p style='text-align:center; font-size:12px; color:#9CA3AF; margin:10px 0 4px;'>"
-                        "or use your email and password</p>", unsafe_allow_html=True)
+    # Back from Microsoft sign-in: open the session (first time: registered as Contributor)
+    if _ms_logged_in():
+        _complete_microsoft_signin()
 
-        if True:   # email + password sign-in
-            with st.form("login_form"):
-                email = st.text_input("Email", placeholder="Enter your registered email")
-                password = st.text_input("Password", type="password", placeholder="Enter your password")
-                submitted = st.form_submit_button("Sign In", type="primary", use_container_width=True)
+    if _ms_configured():
+        if st.button("Sign in with Microsoft", icon=":material/login:", type="primary",
+                     use_container_width=True, key="ms_login_btn"):
+            st.login("microsoft")
+        st.markdown("<p style='text-align:center; font-size:12px; color:#9CA3AF; margin:10px 0 4px;'>"
+                    "or use your email and password</p>", unsafe_allow_html=True)
 
-                if submitted:
-                    key = ac.norm(email)
-                    users, roles = load_rbac()
-                    rec = users.get(key)
-                    if not key or not password.strip():
-                        st.error("Please enter both email and password.")
-                    elif not rec:
-                        st.error("No account with this email. Register first: click Change, then 'Register as a new user'.")
-                    elif not rec.get("password"):
-                        st.error("This account signs in with Microsoft. Use 'Sign in with Microsoft'.")
-                    elif not ac.check_password(rec, password):
-                        st.error("Incorrect email or password.")
+    if True:   # email + password sign-in
+        with st.form("login_form"):
+            email = st.text_input("Email", placeholder="Enter your registered email")
+            password = st.text_input("Password", type="password", placeholder="Enter your password")
+            submitted = st.form_submit_button("Sign In", type="primary", use_container_width=True)
+
+            if submitted:
+                key = ac.norm(email)
+                users, roles = load_rbac()
+                rec = users.get(key)
+                if not key or not password.strip():
+                    st.error("Please enter both email and password.")
+                elif not rec:
+                    st.error("No account with this email. Register first: click Change, then 'Register as a new user'.")
+                elif not rec.get("password"):
+                    st.error("This account signs in with Microsoft. Use 'Sign in with Microsoft'.")
+                elif not ac.check_password(rec, password):
+                    st.error("Incorrect email or password.")
+                else:
+                    if ac.needs_rehash(rec):   # stored as plain text by an older version
+                        rec["password"] = ac.hash_password(password)
+                        save_rbac(users, roles)
+                    _sign_in(key, "Password")
+                    st.rerun()
+
+
+    # ── Change password ──────────────────────────────────────────────────
+    if "show_forgot_password" not in st.session_state:
+        st.session_state.show_forgot_password = False
+
+    if st.button("Change password", key="forgot_pwd_btn", type="tertiary", icon=":material/key:"):
+        st.session_state.show_forgot_password = not st.session_state.show_forgot_password
+
+    if st.session_state.show_forgot_password:
+        st.markdown("##### Change password")
+        with st.form("reset_password_form"):
+            reset_email = st.text_input("Registered Email", placeholder="Enter your registered email")
+            old_password = st.text_input("Current Password", type="password", placeholder="Enter your current password")
+            new_password = st.text_input("New Password", type="password", placeholder="At least 8 characters")
+            confirm_password = st.text_input("Confirm Password", type="password", placeholder="Re-enter new password")
+            reset_submitted = st.form_submit_button("Change Password", type="primary", use_container_width=True)
+
+            if reset_submitted:
+                if not reset_email.strip() or not old_password.strip() or not new_password.strip() or not confirm_password.strip():
+                    st.error("All fields are required.")
+                elif new_password != confirm_password:
+                    st.error("Passwords do not match.")
+                elif len(new_password) < 8:
+                    st.error("Password must be at least 8 characters.")
+                else:
+                    rbac_users_data, rbac_roles_data = load_rbac()
+                    user_record = rbac_users_data.get(ac.norm(reset_email))
+                    if user_record and ac.check_password(user_record, old_password):
+                        user_record["password"] = ac.hash_password(new_password)
+                        save_rbac(rbac_users_data, rbac_roles_data)
+                        st.success("✅ Password updated. You can now sign in with your new password.")
+                        st.session_state.show_forgot_password = False
                     else:
-                        if ac.needs_rehash(rec):   # stored as plain text by an older version
-                            rec["password"] = ac.hash_password(password)
-                            save_rbac(users, roles)
-                        _sign_in(key, "Password")
-                        st.rerun()
-
-
-        # ── Change password ──────────────────────────────────────────────────
-        if "show_forgot_password" not in st.session_state:
-            st.session_state.show_forgot_password = False
-
-        if st.button("Change password", key="forgot_pwd_btn", use_container_width=True):
-            st.session_state.show_forgot_password = not st.session_state.show_forgot_password
-
-        if st.session_state.show_forgot_password:
-            st.markdown("---")
-            st.markdown("#### Change Password")
-            with st.form("reset_password_form"):
-                reset_email = st.text_input("Registered Email", placeholder="Enter your registered email")
-                old_password = st.text_input("Current Password", type="password", placeholder="Enter your current password")
-                new_password = st.text_input("New Password", type="password", placeholder="At least 8 characters")
-                confirm_password = st.text_input("Confirm Password", type="password", placeholder="Re-enter new password")
-                reset_submitted = st.form_submit_button("Change Password", type="primary", use_container_width=True)
-
-                if reset_submitted:
-                    if not reset_email.strip() or not old_password.strip() or not new_password.strip() or not confirm_password.strip():
-                        st.error("All fields are required.")
-                    elif new_password != confirm_password:
-                        st.error("Passwords do not match.")
-                    elif len(new_password) < 8:
-                        st.error("Password must be at least 8 characters.")
-                    else:
-                        rbac_users_data, rbac_roles_data = load_rbac()
-                        user_record = rbac_users_data.get(ac.norm(reset_email))
-                        if user_record and ac.check_password(user_record, old_password):
-                            user_record["password"] = ac.hash_password(new_password)
-                            save_rbac(rbac_users_data, rbac_roles_data)
-                            st.success("✅ Password updated. You can now sign in with your new password.")
-                            st.session_state.show_forgot_password = False
-                        else:
-                            st.error("Email or current password is incorrect.")
-
+                        st.error("Email or current password is incorrect.")
 
 # ============================================
 # CONSTANTS & ASSETS
