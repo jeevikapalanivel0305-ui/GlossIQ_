@@ -196,7 +196,7 @@ MAX_TOKENS = "16384"
 streamlit run app.py
 ```
 
-Default login: `jeevika.palanivelu@ilink-systems.com` / `user321` (Administrator)
+Login: register on the login page or sign in with Microsoft, then choose a project and enter its passcode (ask an admin).
 
 ---
 

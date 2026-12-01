@@ -4,7 +4,9 @@ import math
 import streamlit as st
 from openai import AzureOpenAI
 
-MASTER_STORE = "backend/glossary_master.json"
+from backend.projects import ProjectPath
+
+MASTER_STORE = ProjectPath("glossary_master.json")   # per project
 
 
 def _get_openai_client():

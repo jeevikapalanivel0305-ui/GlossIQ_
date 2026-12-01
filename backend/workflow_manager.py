@@ -25,12 +25,14 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 from backend import glossary_db
+from backend.projects import ProjectPath
 
 # ── Storage paths ──────────────────────────────────────────────────────────────
-SUGGESTED_TERMS_STORE = "backend/ai_suggested_terms.json"
-APPROVAL_QUEUE_STORE  = "backend/approval_queue.json"
-MASTER_STORE          = "backend/glossary_master.json"
-AUDIT_LOG_STORE       = "backend/audit_log.json"
+# Each project has its own copy of these files (see backend/projects.py)
+SUGGESTED_TERMS_STORE = ProjectPath("ai_suggested_terms.json")
+APPROVAL_QUEUE_STORE  = ProjectPath("approval_queue.json")
+MASTER_STORE          = ProjectPath("glossary_master.json")
+AUDIT_LOG_STORE       = ProjectPath("audit_log.json")
 
 APPROVED_STATUSES  = ("Approved", "Approved (Merged)", "Registered")
 SUGGESTABLE_FIELDS = ("term_name", "definition", "classification")

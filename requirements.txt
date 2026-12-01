@@ -4,3 +4,4 @@ requests
 openai
 cryptography
 mssql-python
+Authlib>=1.3.2

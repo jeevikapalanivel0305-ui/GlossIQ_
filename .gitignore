@@ -32,3 +32,15 @@ backend/saved_connections.json.tmp
 backend/.credentials.key
 backend/remembered_signins.json
 backend/remembered_signins.json.tmp
+
+# Saved integration credentials (encrypted), role requests and the sign-in activity log
+backend/saved_integrations.json
+backend/saved_integrations.json.tmp
+backend/role_requests.json
+backend/activity_log.json
+# Projects (passcodes are hashed) and each project's own glossary data
+backend/projects.json
+backend/projects/
+# User accounts (emails and password hashes) stay local
+backend/rbac_store.json
+backend/*.tmp

@@ -8,14 +8,21 @@ import json
 import os
 from datetime import datetime
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "glossary_hub.db")
+from backend.projects import ProjectPath
+
+DB_PATH = ProjectPath("glossary_hub.db")   # one database per project
+_initialized = set()
 
 
 def _get_conn():
     """Get a connection to the SQLite database."""
-    conn = sqlite3.connect(DB_PATH)
+    path = os.fspath(DB_PATH)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    if path not in _initialized:   # a new project's database gets its tables on first use
+        _initialized.add(path)
+        init_db()
     return conn
 
 

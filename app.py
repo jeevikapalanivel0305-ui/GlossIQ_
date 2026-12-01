@@ -22,6 +22,8 @@ from backend.workflow_manager import WorkflowManager, is_suggested
 from backend.semantic_search import semantic_search_glossary, keyword_search_glossary
 from backend import glossary_db
 from backend import credential_store
+from backend import access_control as ac
+from backend import projects
 
 st.set_page_config(
     page_title="Glossary Enricher Accelerator",
@@ -55,8 +57,113 @@ st.markdown("""
 # LOGIN PAGE
 # ============================================
 
+_NEW_PROJECT = "➕ Create a new project"
+_PENDING_PROJECT_COOKIE = "glossiq_project"
+
+
+def _pending_project_from_cookie():
+    """The project chosen on the login page before going to Microsoft (valid for 30 minutes)."""
+    data = credential_store.unseal(_cookie(_PENDING_PROJECT_COOKIE), _cred_key(), max_age=1800)
+    if not data:
+        return None
+    if data.get("new_hash") or projects.exists(data.get("slug")):
+        return data
+    return None
+
+
+def _render_project_step():
+    if _ms_logged_in():
+        st.info(f"Signed in with Microsoft as **{_html.escape(_ms_email() or 'your account')}**. "
+                "Choose your project to continue.")
+    st.markdown("##### Project")
+    st.caption("New to GlossIQ? Choose **Register as a new user** above first.")
+    names = [name for _, name in projects.list_projects()]
+    choice = st.selectbox("Project", names + [_NEW_PROJECT], key="login_project_choice",
+                          label_visibility="collapsed")
+    with st.form("project_form"):
+        if choice == _NEW_PROJECT:
+            new_name = st.text_input("Project name", placeholder="e.g. Contoso Finance")
+            c1, c2 = st.columns(2)
+            with c1:
+                code = st.text_input("Set a project passcode", type="password", help="At least 4 characters. "
+                                     "Everyone who works in this project signs in with it.")
+            with c2:
+                code2 = st.text_input("Confirm passcode", type="password")
+            st.caption("A new project starts with an empty Glossary Hub.")
+        else:
+            code = st.text_input("Project passcode", type="password", placeholder=f"Passcode for {choice}")
+        if st.form_submit_button("Continue", type="primary", use_container_width=True):
+            if choice == _NEW_PROJECT:
+                slug = projects.slugify(new_name)
+                if not slug:
+                    st.error("Enter a project name.")
+                elif slug == projects.DEMO:
+                    # "demo" maps to GlossIQ's original data; it is only created from [projects] in secrets
+                    st.error("This project name is reserved. Choose another name.")
+                elif projects.exists(slug):
+                    st.error("A project with this name already exists. Pick it from the list instead.")
+                elif len(code) < 4:
+                    st.error("The passcode must be at least 4 characters.")
+                elif code != code2:
+                    st.error("The passcodes don't match.")
+                else:
+                    _choose_login_project({"slug": slug, "name": new_name.strip(), "new_hash": ac.hash_password(code)})
+            else:
+                slug = next(s for s, n in projects.list_projects() if n == choice)
+                if not projects.check_passcode(slug, code):
+                    st.error("Incorrect project passcode.")
+                else:
+                    _choose_login_project({"slug": slug, "name": choice})
+
+
+def _choose_login_project(proj):
+    st.session_state.login_project = proj
+    # kept in the browser too, so it survives the round trip to Microsoft sign-in
+    _queue_cookie(_PENDING_PROJECT_COOKIE, credential_store.seal(proj, _cred_key()), 1)
+    if _ms_logged_in():
+        _complete_microsoft_signin()
+    st.rerun()
+
+
+def _render_register_form():
+    """Register with GlossIQ (no project needed yet). New accounts are Contributors."""
+    st.caption("New accounts start as **Contributor** (read-only). After you sign in you can "
+               "request the Member or Admin role; an admin approves it.")
+    with st.form("register_form"):
+        reg_name = st.text_input("Full name", placeholder="e.g. Priya Sharma")
+        reg_email = st.text_input("Work email", placeholder="you@company.com")
+        rp1, rp2 = st.columns(2)
+        with rp1:
+            reg_pw = st.text_input("Password", type="password", help="At least 8 characters.")
+        with rp2:
+            reg_pw2 = st.text_input("Confirm password", type="password")
+        reg_submit = st.form_submit_button("Register", type="primary", use_container_width=True)
+
+        if reg_submit:
+            key = ac.norm(reg_email)
+            users, roles = load_rbac()
+            if not reg_name.strip() or not key or not reg_pw:
+                st.error("Name, email and password are required.")
+            elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", key):
+                st.error("Please enter a valid email address.")
+            elif key in users:
+                st.error("This email is already registered. Sign in instead"
+                         + (" with Microsoft." if not users[key].get("password") else "."))
+            elif len(reg_pw) < 8:
+                st.error("The password must be at least 8 characters.")
+            elif reg_pw != reg_pw2:
+                st.error("The passwords don't match.")
+            else:
+                users[key] = ac.new_user(reg_name, key, reg_pw)
+                save_rbac(users, roles)
+                st.session_state["_registered_msg"] = (f"Account created for {key}. Now choose your project, "
+                                                       "enter its passcode and sign in.")
+                st.session_state["_switch_to_signin"] = True
+                st.rerun()
+
+
 def render_login_page():
-    """Render login page - only users added via RBAC Management can log in."""
+    """Login page: Microsoft sign-in, email + password sign-in, and self-registration (as Contributor)."""
     st.markdown("""
         <style>
         [data-testid="stSidebar"] { display: none; }
@@ -115,72 +222,120 @@ def render_login_page():
                         <div style="background:#CC0000; width:38px; height:38px; border-radius:8px; display:flex; align-items:center; justify-content:center; color:white; font-weight:800; font-size:20px;">G</div>
                         <span style="font-size:22px; font-weight:700; color:#111827;">GlossIQ</span>
                     </div>
-                    <p>Sign in with your registered email</p>
+                    <p>Sign in or register to continue</p>
                 </div>
             </div>
         """, unsafe_allow_html=True)
 
-        with st.form("login_form"):
-            email = st.text_input("Email", value="admin@glossiq.com", placeholder="Enter your email address")
-            password = st.text_input("Password", value="user321", type="password", placeholder="Enter your password")
-            submitted = st.form_submit_button("Sign In", type="primary", use_container_width=True)
+        _err = st.session_state.pop("_login_error", None)
+        if _err:
+            st.error(_err)
 
-            if submitted:
-                if not email.strip() or not password.strip():
-                    st.error("Please enter both email and password.")
-                else:
-                    # Load RBAC users and check credentials
-                    rbac_users_data, _ = load_rbac()
-                    user_record = rbac_users_data.get(email.strip().lower())
-                    if user_record and user_record.get("password") == password:
-                        st.session_state.logged_in = True
-                        st.session_state.logged_in_email = email.strip().lower()
-                        st.session_state.user_name = user_record.get("name", email.strip())
-                        st.session_state.user_role = user_record.get("role", "Reader")
-                        _remember_session()
-                        st.rerun()
+        # New users register with GlossIQ first; then they choose a project and sign in
+        if st.session_state.pop("_switch_to_signin", False):   # a new widget key resets the switch to Sign in
+            st.session_state["_login_mode_ver"] = st.session_state.get("_login_mode_ver", 0) + 1
+        if not _ms_logged_in() and not st.session_state.get("login_project"):
+            _top = st.segmented_control("Account", ["Sign in", "Register as a new user"], default="Sign in",
+                                        key=f"login_top_mode_{st.session_state.get('_login_mode_ver', 0)}",
+                                        label_visibility="collapsed", width="stretch") or "Sign in"
+            if _top != "Sign in":
+                _render_register_form()
+                return
+        _done = st.session_state.pop("_registered_msg", None)
+        if _done:
+            st.success(_done)
+
+        # Step 1: project. Back from Microsoft, the project chosen before leaving is in a cookie.
+        proj = st.session_state.get("login_project")
+        if not proj and _ms_logged_in():
+            proj = _pending_project_from_cookie()
+            if proj:
+                st.session_state.login_project = proj
+        if not proj:
+            _render_project_step()
+            return
+
+        # Step 2: sign in to that project
+        p1, p2 = st.columns([3, 1], vertical_alignment="center")
+        with p1:
+            st.markdown(f"**Project:** {_html.escape(proj['name'])}" + (" *(new)*" if proj.get("new_hash") else ""))
+        with p2:
+            if st.button("Change", key="change_project_btn", use_container_width=True):
+                st.session_state.pop("login_project", None)
+                _queue_cookie(_PENDING_PROJECT_COOKIE, "", 0)
+                st.rerun()
+
+        # Back from Microsoft sign-in: open the session (first time: registered as Contributor)
+        if _ms_logged_in():
+            _complete_microsoft_signin()
+
+        if _ms_configured():
+            if st.button("Sign in with Microsoft", icon=":material/login:", type="primary",
+                         use_container_width=True, key="ms_login_btn"):
+                st.login("microsoft")
+            st.markdown("<p style='text-align:center; font-size:12px; color:#9CA3AF; margin:10px 0 4px;'>"
+                        "or use your email and password</p>", unsafe_allow_html=True)
+
+        if True:   # email + password sign-in
+            with st.form("login_form"):
+                email = st.text_input("Email", placeholder="Enter your registered email")
+                password = st.text_input("Password", type="password", placeholder="Enter your password")
+                submitted = st.form_submit_button("Sign In", type="primary", use_container_width=True)
+
+                if submitted:
+                    key = ac.norm(email)
+                    users, roles = load_rbac()
+                    rec = users.get(key)
+                    if not key or not password.strip():
+                        st.error("Please enter both email and password.")
+                    elif not rec:
+                        st.error("No account with this email. Register first: click Change, then 'Register as a new user'.")
+                    elif not rec.get("password"):
+                        st.error("This account signs in with Microsoft. Use 'Sign in with Microsoft'.")
+                    elif not ac.check_password(rec, password):
+                        st.error("Incorrect email or password.")
                     else:
-                        st.error("Invalid email or password. Only registered users can log in.")
+                        if ac.needs_rehash(rec):   # stored as plain text by an older version
+                            rec["password"] = ac.hash_password(password)
+                            save_rbac(users, roles)
+                        _sign_in(key, "Password")
+                        st.rerun()
 
-        st.markdown("<p style='text-align:center; font-size:12px; color:#9CA3AF; margin-top:16px;'>Contact your administrator to get access.</p>", unsafe_allow_html=True)
 
-        # ── Forgot Password ──────────────────────────────────────────────────
+        # ── Change password ──────────────────────────────────────────────────
         if "show_forgot_password" not in st.session_state:
             st.session_state.show_forgot_password = False
 
-        if st.button("Forgot Password?", key="forgot_pwd_btn", use_container_width=True):
+        if st.button("Change password", key="forgot_pwd_btn", use_container_width=True):
             st.session_state.show_forgot_password = not st.session_state.show_forgot_password
 
         if st.session_state.show_forgot_password:
             st.markdown("---")
-            st.markdown("#### Reset Password")
+            st.markdown("#### Change Password")
             with st.form("reset_password_form"):
                 reset_email = st.text_input("Registered Email", placeholder="Enter your registered email")
                 old_password = st.text_input("Current Password", type="password", placeholder="Enter your current password")
-                new_password = st.text_input("New Password", type="password", placeholder="Enter new password")
+                new_password = st.text_input("New Password", type="password", placeholder="At least 8 characters")
                 confirm_password = st.text_input("Confirm Password", type="password", placeholder="Re-enter new password")
-                reset_submitted = st.form_submit_button("Reset Password", type="primary", use_container_width=True)
+                reset_submitted = st.form_submit_button("Change Password", type="primary", use_container_width=True)
 
                 if reset_submitted:
                     if not reset_email.strip() or not old_password.strip() or not new_password.strip() or not confirm_password.strip():
                         st.error("All fields are required.")
                     elif new_password != confirm_password:
                         st.error("Passwords do not match.")
-                    elif len(new_password) < 4:
-                        st.error("Password must be at least 4 characters.")
+                    elif len(new_password) < 8:
+                        st.error("Password must be at least 8 characters.")
                     else:
                         rbac_users_data, rbac_roles_data = load_rbac()
-                        user_record = rbac_users_data.get(reset_email.strip().lower())
-                        if user_record:
-                            if user_record.get("password") != old_password:
-                                st.error("Current password is incorrect.")
-                            else:
-                                rbac_users_data[reset_email.strip().lower()]["password"] = new_password
-                                save_rbac(rbac_users_data, rbac_roles_data)
-                                st.success("✅ Password updated successfully! You can now sign in with your new password.")
-                                st.session_state.show_forgot_password = False
+                        user_record = rbac_users_data.get(ac.norm(reset_email))
+                        if user_record and ac.check_password(user_record, old_password):
+                            user_record["password"] = ac.hash_password(new_password)
+                            save_rbac(rbac_users_data, rbac_roles_data)
+                            st.success("✅ Password updated. You can now sign in with your new password.")
+                            st.session_state.show_forgot_password = False
                         else:
-                            st.error("Email not found. Only registered users can reset their password.")
+                            st.error("Email or current password is incorrect.")
 
 
 # ============================================
@@ -247,7 +402,7 @@ if 'connector_statuses' not in st.session_state:
         'Oracle': 'Not Connected'
     }
 if 'user_role' not in st.session_state:
-    st.session_state.user_role = "Reader"
+    st.session_state.user_role = ac.DEFAULT_ROLE
 if 'user_name' not in st.session_state:
     st.session_state.user_name = ""
 if 'uc_search_results' not in st.session_state:
@@ -256,6 +411,10 @@ if 'uc_search_results' not in st.session_state:
 # ── RBAC: Role-Based Access Control configuration ─────────────────────────
 if 'rbac_users' not in st.session_state or 'rbac_roles' not in st.session_state:
     _persisted_users, _persisted_roles = load_rbac()
+    # Admin / Member / Contributor, legacy roles mapped, super admin present
+    _persisted_users, _persisted_roles, _rbac_changed = ac.migrate(_persisted_users, _persisted_roles)
+    if _rbac_changed:
+        save_rbac(_persisted_users, _persisted_roles)
     st.session_state.rbac_users = _persisted_users
     st.session_state.rbac_roles = _persisted_roles
 # Migration: ensure can_read exists in all roles and users (added after initial release)
@@ -269,22 +428,23 @@ for _u in st.session_state.rbac_users.values():
 # ── On every fresh browser session, wipe Pending/Conflict entries from the
 #    approval queue so the Review tab starts clean.  Approved/Rejected entries
 #    remain in the audit log and are untouched.
-if 'queue_cleared_this_session' not in st.session_state:
+#    Runs once per signed-in project (each project has its own data), from main().
+def _init_project_data():
+    slug = projects.current()
+    if st.session_state.get("_project_ready") == slug:
+        return
     WorkflowManager.purge_pending_from_queue()
-    st.session_state.queue_cleared_this_session = True
     st.session_state.session_start_time = datetime.now().isoformat()
-# Ensure session_start_time always exists (handles sessions started before this code)
+    # ── Auto-sync: rebuild the project's SQLite DB from its audit log if the DB is empty
+    glossary_db.sync_from_audit_log(projects.path("audit_log.json"))
+    glossary_db.sync_from_master_json(projects.path("glossary_master.json"))
+    glossary_db.fix_duplicate_versions()
+    st.session_state._project_ready = slug
+
+
+# Ensure session_start_time always exists
 if 'session_start_time' not in st.session_state:
     st.session_state.session_start_time = datetime.now().isoformat()
-
-# ── Auto-sync: rebuild SQLite DB from audit log if DB is empty ─────────────
-if 'db_synced_this_session' not in st.session_state:
-    _audit_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend", "audit_log.json")
-    _master_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend", "glossary_master.json")
-    glossary_db.sync_from_audit_log(_audit_path)
-    glossary_db.sync_from_master_json(_master_path)
-    glossary_db.fix_duplicate_versions()
-    st.session_state.db_synced_this_session = True
 
 # Integration Connectors State – reinitialise if 'image' key is missing (migration guard)
 _CONNECTOR_DEFAULTS = {
@@ -359,6 +519,9 @@ def render_sidebar():
             <div class="sidebar-brand-subtitle">
                 GLOSSARY ENRICHER
             </div>
+            <div style="margin:6px 0 4px; font-size:12px; color:#6B7280;">Project:
+                <span style="font-weight:600; color:#111827;">{_html.escape(st.session_state.get("project_name", ""))}</span>
+            </div>
         ''', unsafe_allow_html=True)
 
         current_tab = st.session_state.get('selected_tab', "Executive Dashboard")
@@ -380,23 +543,13 @@ def render_sidebar():
         nav_button("Lineage Map", "account_tree", "Lineage Map", "nav_Lineage")
 
         st.markdown('<div class="sidebar-category">System Admin</div>', unsafe_allow_html=True)
-        nav_button("RBAC Management", "settings", "RBAC Management", "nav_RBAC")
-
-        _available_demo_roles = list(st.session_state.rbac_roles.keys())
-        _current_role_idx = _available_demo_roles.index(st.session_state.user_role) if st.session_state.user_role in _available_demo_roles else 0
-        _is_admin = st.session_state.user_role == "Administrator"
-        new_role = st.selectbox(
-            "Switch Role (Demo)", 
-            _available_demo_roles, 
-            index=_current_role_idx,
-            disabled=not _is_admin
-        )
-        if _is_admin and new_role != st.session_state.user_role:
-            st.session_state.user_role = new_role
-            st.session_state.logged_in = False
-            st.session_state.logged_in_email = ""
-            _forget_session()
-            st.rerun()
+        if _is_admin():
+            _pending = len(ac.list_requests("PENDING"))
+            nav_button(f"RBAC Management{f' ({_pending})' if _pending else ''}", "settings", "RBAC Management", "nav_RBAC")
+        if _is_admin():
+            nav_button("Activity Log", "history", "Activity Log", "nav_ActivityLog")
+        if not _is_admin():
+            nav_button("Request a role", "how_to_reg", "Request Role", "nav_RequestRole")
 
         # Generate initials from the logged-in user's name
         _uname = st.session_state.user_name or ""
@@ -412,10 +565,7 @@ def render_sidebar():
             </div>
         ''', unsafe_allow_html=True)
         if st.button("Logout", key="logout_btn", icon=":material/logout:", use_container_width=True):
-            st.session_state.logged_in = False
-            st.session_state.logged_in_email = ""
-            _forget_session()
-            st.rerun()
+            _sign_out()
 
 def render_dashboard_header(view_name):
     st.markdown(f'''
@@ -506,7 +656,10 @@ def _remember_session():
     creds = st.session_state.get("connector_creds", {})
     defaults = {f"purview_{k}": v for k, v in (st.secrets.get("purview", {}) or {}).items()}
     keep = {k: v for k, v in creds.items() if k.startswith("purview_")}
-    payload = {"email": email, "creds": keep if any(keep.get(k) != defaults.get(k) for k in keep) else None,
+    payload = {"email": email, "method": st.session_state.get("signin_method", "Password"),
+               "project": st.session_state.get("project_slug"),
+               "sid": st.session_state.get("activity_sid"),
+               "creds": keep if any(keep.get(k) != defaults.get(k) for k in keep) else None,
                "fabric_sql": st.session_state.get("fabric_sql_creds") if st.session_state.get("fabric_sql_connected") else None}
     _queue_cookie(_SESSION_COOKIE, credential_store.seal(payload, _cred_key()), _SESSION_DAYS)
 
@@ -559,14 +712,28 @@ def _restore_from_browser():
     if not st.session_state.get("_session_restored"):
         st.session_state["_session_restored"] = True
         data = credential_store.unseal(_cookie(_SESSION_COOKIE), _cred_key(), max_age=_SESSION_DAYS * 86400)
+        # A Microsoft sign-in is only restored while the Microsoft sign-in itself is still valid
+        if data and data.get("method") == "Microsoft" and not _ms_logged_in():
+            data = None
+        # sessions from before projects existed (or of a removed project) sign in again
+        if data and not projects.exists(data.get("project") or ""):
+            data = None
         if data and not st.session_state.get("logged_in"):
             users, _ = load_rbac()
             rec = users.get(data.get("email", ""))
             if rec:
+                st.session_state.project_slug = data["project"]
+                st.session_state.project_name = projects.name_of(data["project"])
                 st.session_state.logged_in = True
                 st.session_state.logged_in_email = data["email"]
                 st.session_state.user_name = rec.get("name", data["email"])
-                st.session_state.user_role = rec.get("role", "Reader")
+                st.session_state.user_role = rec.get("role", ac.DEFAULT_ROLE)
+                st.session_state.signin_method = data.get("method", "Password")
+                # same activity-log session after a refresh; a new one if it has ended
+                st.session_state.activity_sid = data.get("sid") if ac.resume_session(data.get("sid")) else \
+                    ac.start_session(data["email"], st.session_state.user_name, st.session_state.signin_method + " (remembered)",
+                                     st.session_state.project_name)
+                _apply_saved_integrations()
                 if data.get("creds"):
                     st.session_state.connector_creds.update(data["creds"])
                 if data.get("fabric_sql"):
@@ -598,6 +765,191 @@ def _sync_cookies():
         height=0)
 
 
+# ── Sign-in, sign-out and the current user ───────────────────────────────────────────────────
+def _ms_configured():
+    """Microsoft sign-in is set up in secrets ([auth] + [auth.microsoft])."""
+    try:
+        return bool(((st.secrets.get("auth") or {}).get("microsoft") or {}).get("client_id"))
+    except Exception:
+        return False
+
+
+def _ms_logged_in():
+    try:
+        return bool(st.user.is_logged_in)
+    except Exception:
+        return False
+
+
+def _ms_email():
+    for k in ("email", "preferred_username", "upn"):
+        v = st.user.get(k)
+        if v and "@" in str(v):
+            return ac.norm(v)
+    return ""
+
+
+def _complete_microsoft_signin():
+    """Signed in with Microsoft: open the GlossIQ session, registering the account the first time."""
+    email = _ms_email()
+    if not email:
+        st.error("Microsoft did not share an email address for this account.")
+        if st.button("Sign out of Microsoft", key="ms_logout_noemail"):
+            st.logout()
+        return
+    users, roles = load_rbac()
+    if email not in users:
+        users[email] = ac.new_user(st.user.get("name") or email, email, auth="microsoft")
+        save_rbac(users, roles)
+    _sign_in(email, "Microsoft")
+    st.rerun()
+
+
+def _sign_in(email, method):
+    ss = st.session_state
+    proj = ss.get("login_project")
+    if not proj:
+        ss["_login_error"] = "Choose a project first."
+        return False
+    if proj.get("new_hash"):
+        try:
+            proj["slug"] = projects.create(proj["name"], proj["new_hash"], email)
+        except ValueError as e:
+            ss.pop("login_project", None)
+            ss["_login_error"] = f"{e} Pick it from the list instead."
+            return False
+    ss.project_slug, ss.project_name = proj["slug"], projects.name_of(proj["slug"])
+    ss.pop("login_project", None)
+    _queue_cookie(_PENDING_PROJECT_COOKIE, "", 0)
+    users, _ = load_rbac()
+    rec = users[email]
+    ss.logged_in = True
+    ss.logged_in_email = email
+    ss.user_name = rec.get("name", email)
+    ss.user_role = rec.get("role", ac.DEFAULT_ROLE)
+    ss.signin_method = method
+    ss.rbac_users = users
+    ss["_session_restored"] = True
+    ss.activity_sid = ac.start_session(email, ss.user_name, method, ss.project_name)
+    _apply_saved_integrations()
+    _remember_session()
+    return True
+
+
+def _sign_out():
+    ac.end_session(st.session_state.get("activity_sid"))
+    # Start clean: nothing of this user's project, glossary data or connections stays in the session
+    keep = {k: st.session_state[k] for k in ("_cookie_out",) if k in st.session_state}
+    st.session_state.clear()
+    st.session_state.update(keep)
+    _forget_session()
+    if _ms_logged_in():
+        st.logout()   # also ends the Microsoft sign-in, so the login page doesn't sign straight back in
+    st.rerun()
+
+
+def _refresh_current_user():
+    """Each run: pick up role changes made by admins, and record activity for the log."""
+    users, _ = load_rbac()
+    st.session_state.rbac_users = users
+    rec = users.get(st.session_state.get("logged_in_email", ""))
+    if not rec:   # the account was deleted
+        _sign_out()
+    st.session_state.user_role = rec.get("role", ac.DEFAULT_ROLE)
+    st.session_state.user_name = rec.get("name", st.session_state.logged_in_email)
+    if not st.session_state.get("activity_sid"):
+        st.session_state.activity_sid = ac.start_session(st.session_state.logged_in_email, st.session_state.user_name,
+                                                         st.session_state.get("signin_method", "Password"),
+                                                         st.session_state.get("project_name", ""))
+    else:
+        ac.touch_session(st.session_state.activity_sid)
+
+
+def _is_admin():
+    return st.session_state.get("user_role") == ac.ROLE_ADMIN
+
+
+# ── Integration credentials saved per user, filled in and connected at sign-in ──────────────────
+def _integration_creds(name):
+    """The credentials currently entered for a connector, as saved."""
+    if name == "Microsoft Purview":
+        return {f: st.session_state.get(k, "") for f, k in _PV_FIELD_KEYS.items()}
+    cfg = st.session_state.integration_connectors[name]
+    creds = {"api_endpoint": cfg.get("api_endpoint", ""), "api_token": cfg.get("api_token", "")}
+    if name == "Slack":
+        creds["channel"] = cfg.get("channel", "")
+    return creds
+
+
+def _saved_integrations():
+    return ac.load_integrations(st.session_state.get("logged_in_email", ""),
+                                lambda t: credential_store.unseal(t, _cred_key()))
+
+
+def _connect_purview(creds):
+    """Authenticate to Purview with these credentials and load its collections. Returns (ok, message)."""
+    st.session_state.connector_creds.update({f"purview_{k}": v for k, v in creds.items()})
+    connector = PurviewConnector(creds["account_name"], creds["tenant_id"], creds["client_id"], creds["client_secret"])
+    success, msg = connector.authenticate()
+    if not success:
+        return False, msg
+    st.session_state.is_authenticated = True
+    try:
+        st.session_state.purview_collections = connector.get_collections()
+    except Exception:
+        pass
+    try:
+        st.session_state.purview_classification_types = connector.get_classification_types()
+    except Exception:
+        st.session_state.purview_classification_types = []
+    return True, msg
+
+
+def _apply_saved_integrations():
+    """Fill in and connect every integration this user saved."""
+    saved = _saved_integrations()
+    if not saved:
+        return
+    conns = st.session_state.integration_connectors
+    with st.spinner("Reconnecting your saved integrations..."):
+        for name, creds in saved.items():
+            if name not in conns:
+                continue
+            ok = True
+            if name == "Microsoft Purview":
+                for f, k in _PV_FIELD_KEYS.items():
+                    st.session_state[k] = creds.get(f, "")
+                ok, _ = _connect_purview(creds)
+            else:
+                conns[name].update({k: v for k, v in creds.items() if k in ("api_endpoint", "api_token", "channel")})
+                if name == "Databricks Unity":
+                    ok, _ = DatabricksUnityConnector(creds.get("api_endpoint", ""), creds.get("api_token", "")).test_connection()
+            conns[name]["status"] = "Connected" if ok else "Not connected"
+            conns[name]["last_sync"] = datetime.now().strftime("%I:%M %p") if ok else ""
+            if not ok:
+                st.session_state.setdefault("_integration_restore_failed", []).append(name)
+
+
+@st.dialog("Save these credentials?")
+def _save_integration_dialog():
+    name, creds = st.session_state["_offer_save_integration"]
+    st.markdown(f"Connected to **{_html.escape(name)}**. Save these credentials to your account? "
+                f"Next time you sign in, {_html.escape(name)} is filled in and connected for you.")
+    st.caption("Stored encrypted on this GlossIQ server, only for your account.")
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Save credentials", type="primary", use_container_width=True, key="int_save_creds_yes"):
+            ac.save_integration(st.session_state.logged_in_email, name, creds,
+                                lambda o: credential_store.seal(o, _cred_key()))
+            st.session_state.pop("_offer_save_integration", None)
+            st.toast(f"{name} credentials saved")
+            st.rerun()
+    with c2:
+        if st.button("Not now", use_container_width=True, key="int_save_creds_no"):
+            st.session_state.pop("_offer_save_integration", None)
+            st.rerun()
+
+
 def _load_saved_purview_creds():
     """Load button: check the PIN, then copy the saved values into the Purview fields."""
     title = st.session_state.get("mp_saved_choice")
@@ -625,43 +977,6 @@ def _delete_saved_purview_creds():
         st.session_state["mp_saved_msg"] = (True, f"Deleted '{title}'.")
         _remember_saved_connections()
     st.session_state["mp_saved_pin"] = ""
-
-
-@st.dialog("Save Purview credentials?")
-def _save_purview_creds_dialog():
-    creds = st.session_state["_offer_save_purview_creds"]
-    user = st.session_state.get("logged_in_email", "")
-    st.markdown(f"Connected to **{_html.escape(creds['account_name'])}**. Save these credentials so you "
-                "can pick them next time instead of typing them again?")
-    title = st.text_input("Title", key="mp_save_title", placeholder="e.g. iLink governance hub")
-    if title.strip() in credential_store.list_titles(user):
-        st.caption("A saved connection with this title exists and will be replaced.")
-    p1, p2 = st.columns(2)
-    with p1:
-        pin = st.text_input("PIN", type="password", max_chars=8, key="mp_save_pin",
-                            help=f"{credential_store.PIN_RULE}. You'll enter it to load these credentials.")
-    with p2:
-        pin2 = st.text_input("Confirm PIN", type="password", max_chars=8, key="mp_save_pin2")
-    pin_problem = ("" if not pin else
-                   f"The PIN must be {credential_store.PIN_RULE}." if not credential_store.valid_pin(pin) else
-                   "The PINs don't match." if pin2 and pin != pin2 else "")
-    if pin_problem:
-        st.caption(f":red[{pin_problem}]")
-    can_save = bool(title.strip()) and credential_store.valid_pin(pin) and pin == pin2
-    c1, c2 = st.columns(2)
-    with c1:
-        if st.button("Save", type="primary", use_container_width=True, disabled=not can_save, key="mp_save_yes"):
-            credential_store.save(user, title, creds, pin, _cred_key())
-            _remember_saved_connections()
-            st.session_state.pop("_offer_save_purview_creds", None)
-            for k in ("mp_save_title", "mp_save_pin", "mp_save_pin2"):
-                st.session_state.pop(k, None)
-            st.toast(f"Saved as '{title.strip()}'")
-            st.rerun()
-    with c2:
-        if st.button("Don't save", use_container_width=True, key="mp_save_no"):
-            st.session_state.pop("_offer_save_purview_creds", None)
-            st.rerun()
 
 
 def _configure_integration_dialog(name):
@@ -724,35 +1039,9 @@ def _show_connector_dialog(name):
     with c1:
         if st.button("Save & Connect", type="primary", use_container_width=True, key=f"int_save_{name}"):
             if name == "Microsoft Purview":
-                account_name = st.session_state[f"mp_ac_{name}"]
-                tenant_id = st.session_state[f"mp_te_{name}"]
-                client_id = st.session_state[f"mp_ci_{name}"]
-                client_secret = st.session_state[f"mp_cs_{name}"]
-
-                st.session_state.connector_creds.update({
-                    'purview_account_name': account_name,
-                    'purview_tenant_id': tenant_id,
-                    'purview_client_id': client_id,
-                    'purview_client_secret': client_secret
-                })
-                connector = PurviewConnector(account_name, tenant_id, client_id, client_secret)
-                success, msg = connector.authenticate()
+                success, msg = _connect_purview(_integration_creds(name))
                 if success:
-                    st.session_state.is_authenticated = True
                     _remember_session()   # keep this connection after a page refresh
-                    # Offer to save these credentials unless they're already saved
-                    _new_creds = {"account_name": account_name, "tenant_id": tenant_id,
-                                  "client_id": client_id, "client_secret": client_secret}
-                    if not credential_store.find_title(st.session_state.get("logged_in_email", ""), _new_creds, _cred_key()):
-                        st.session_state["_offer_save_purview_creds"] = _new_creds
-                    try:
-                        st.session_state.purview_collections = connector.get_collections()
-                    except:
-                        pass
-                    try:
-                        st.session_state.purview_classification_types = connector.get_classification_types()
-                    except:
-                        st.session_state.purview_classification_types = []
                 else:
                     st.error(f"Failed to authenticate: {msg}")
                     st.stop()
@@ -772,11 +1061,20 @@ def _show_connector_dialog(name):
                 if name == "Slack":
                     st.session_state.integration_connectors[name]['channel'] = st.session_state[f"int_ch_{name}"]
 
-            from datetime import datetime
             st.session_state.integration_connectors[name]['status'] = 'Connected'
             st.session_state.integration_connectors[name]['last_sync'] = datetime.now().strftime("%I:%M %p")
             st.session_state.pop("_open_integration_config", None)
+            # New credentials (not the ones saved for this user): offer to save them for next time
+            _entered = _integration_creds(name)
+            if any(_entered.values()) and _saved_integrations().get(name) != _entered:
+                st.session_state["_offer_save_integration"] = (name, _entered)
             st.success(f"Connected to {name} successfully!")
+            st.rerun()
+    if name in _saved_integrations():
+        st.caption("Your saved credentials for this connector are filled in each time you sign in.")
+        if st.button("Forget saved credentials", key=f"int_forget_{name}", icon=":material/delete:"):
+            ac.forget_integration(st.session_state.logged_in_email, name)
+            st.toast(f"Saved {name} credentials removed")
             st.rerun()
     with c2:
         if cfg['status'] == 'Connected':
@@ -798,8 +1096,11 @@ def render_integrations_tab():
     _open_cfg = st.session_state.pop("_open_integration_config", None)
     if _open_cfg and _open_cfg in connectors:
         _show_connector_dialog(_open_cfg)
-    elif st.session_state.get("_offer_save_purview_creds"):
-        _save_purview_creds_dialog()
+    elif st.session_state.get("_offer_save_integration"):
+        _save_integration_dialog()
+    _failed = st.session_state.pop("_integration_restore_failed", None)
+    if _failed:
+        st.warning(f"Your saved credentials for {', '.join(_failed)} could not connect. Open the connector to check them.")
 
     # ── shared card renderer ─────────────────────────────────────────────────
     def _render_connector_card(col, name, cfg):
@@ -1564,7 +1865,7 @@ def render_lineage_tab():
 
     # Source 1: glossary_master.json
     try:
-        glossary_path = os.path.join(_base_dir, 'backend', 'glossary_master.json')
+        glossary_path = projects.path('glossary_master.json')
         with open(glossary_path, encoding='utf-8') as _f:
             _gm = json.load(_f)
         if isinstance(_gm, dict) and _gm:
@@ -1597,7 +1898,7 @@ def render_lineage_tab():
     # Source 3: ai_suggested_terms.json
     if not glossary_data:
         try:
-            _ai_path = os.path.join(_base_dir, 'backend', 'ai_suggested_terms.json')
+            _ai_path = projects.path('ai_suggested_terms.json')
             with open(_ai_path, encoding='utf-8') as _af:
                 _ai_terms = json.load(_af)
             if isinstance(_ai_terms, list) and _ai_terms:
@@ -1623,7 +1924,7 @@ def render_lineage_tab():
     # Source 4: approval_queue.json (approved entries)
     if not glossary_data:
         try:
-            _q_path = os.path.join(_base_dir, 'backend', 'approval_queue.json')
+            _q_path = projects.path('approval_queue.json')
             with open(_q_path, encoding='utf-8') as _qf:
                 _queue = json.load(_qf)
             if isinstance(_queue, list):
@@ -3749,7 +4050,7 @@ def render_master_glossary_tab():
                 target_register_df = combined_all_df[combined_all_df["Select"] == True] if "Select" in combined_all_df.columns else combined_all_df
 
                 # ── Single Smart Register Button ─────────────────────────────────
-                can_register = st.session_state.user_role == "Administrator"
+                can_register = _is_admin()
 
                 _connectors  = st.session_state.integration_connectors
                 _purview_cfg = _connectors.get("Microsoft Purview", {})
@@ -3931,7 +4232,7 @@ def render_master_glossary_tab():
                 _has_purview_creds = bool((_creds.get("purview_account_name") or _sec_pur.get("account_name")) and (_creds.get("purview_client_id") or _sec_pur.get("client_id")))
                 _purview_on = (_purview_cfg.get("status") == "Connected") or _has_purview_creds
                 _db_on = _db_cfg.get("status") == "Connected"
-                can_register = st.session_state.user_role == "Administrator"
+                can_register = _is_admin()
 
                 if _purview_on:
                     _platform_name = "Microsoft Purview"
@@ -4759,180 +5060,241 @@ def get_current_user_permissions():
     return {"can_read": False, "can_approve": False, "can_reject": False, "can_suggest": False, "can_edit_glossary": False, "can_manage_rbac": False}
 
 
+def _fmt_time(iso):
+    """UTC ISO time -> local 'DD Mon YYYY, HH:MM'."""
+    if not iso:
+        return ""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%d %b %Y, %I:%M %p")
+    except ValueError:
+        return iso
+
+
+def _notify_admins_of_request(req):
+    """Email every admin about a new role request. Returns (ok, message)."""
+    admins = [u.get("email", k) for k, u in load_rbac()[0].items() if u.get("role") == ac.ROLE_ADMIN]
+    ms = ((st.secrets.get("auth") or {}).get("microsoft") or {})
+    tenant = (ms.get("server_metadata_url") or "").split("login.microsoftonline.com/")[-1].split("/")[0]
+    graph_app = {"client_id": ms.get("client_id"), "client_secret": ms.get("client_secret"), "tenant_id": tenant}
+    body = (f"{req['name']} ({req['email']}) requested the {req['requested_role']} role in GlossIQ.\n"
+            f"Current role: {req['current_role']}\n"
+            f"Reason: {req['reason'] or '(none given)'}\n\n"
+            "Open GlossIQ > RBAC Management > Role Requests to approve or reject it.")
+    return ac.send_email(admins, f"GlossIQ role request: {req['name']} wants {req['requested_role']}",
+                         body, st.secrets.get("email") or {}, graph_app)
+
+
+def render_request_role_tab():
+    render_dashboard_header("Request a role")
+    st.markdown(
+        '<div class="workbench-header"><div class="accent-line"></div>'
+        '<h1 class="workbench-title">Request a role</h1>'
+        '<p class="workbench-desc">Ask an admin for more access. The admins get an email and approve or reject it.</p>'
+        '</div>', unsafe_allow_html=True)
+    me = st.session_state.logged_in_email
+    current = st.session_state.user_role
+    st.markdown(f"Your current role: **{current}** — {ac.ROLE_HELP.get(current, '')}")
+
+    pending = ac.pending_request_for(me)
+    if pending:
+        st.info(f"You asked for **{pending['requested_role']}** on {_fmt_time(pending['created_at'])}. "
+                "An admin will review it.")
+    else:
+        options = [r for r in ac.ROLES if r != current]
+        with st.form("role_request_form"):
+            wanted = st.radio("Role you need", options, horizontal=True,
+                              captions=[ac.ROLE_HELP[r] for r in options])
+            reason = st.text_area("Why do you need it?", placeholder="e.g. I'm the data steward for Finance and approve its terms.")
+            if st.form_submit_button("Send request", type="primary"):
+                req = ac.create_request(me, st.session_state.user_name, current, wanted, reason)
+                ok, msg = _notify_admins_of_request(req)
+                st.session_state["_role_req_msg"] = (ok, msg)
+                st.rerun()
+    msg = st.session_state.pop("_role_req_msg", None)
+    if msg:
+        if msg[0]:
+            st.success("Request sent. The admins have been emailed.")
+        else:
+            st.warning(f"Request saved; admins will see it in RBAC Management. The email was not sent: {msg[1]}")
+
+    mine = [r for r in ac.list_requests() if r["email"] == me and r["status"] != "PENDING"]
+    if mine:
+        st.markdown("#### Earlier requests")
+        st.dataframe(pd.DataFrame([{
+            "Requested": r["requested_role"], "Status": r["status"].title(), "Asked on": _fmt_time(r["created_at"]),
+            "Decided on": _fmt_time(r["decided_at"])} for r in reversed(mine)]), hide_index=True, use_container_width=True)
+
+
+def render_activity_log_tab():
+    render_dashboard_header("Activity Log")
+    st.markdown(
+        '<div class="workbench-header"><div class="accent-line"></div>'
+        '<h1 class="workbench-title">Activity Log</h1>'
+        '<p class="workbench-desc">Who signed in to GlossIQ, and when they signed out.</p>'
+        '</div>', unsafe_allow_html=True)
+    if not _is_admin():
+        st.warning("🔒 Only admins can see the activity log.")
+        return
+    rows = ac.list_sessions()
+    if not rows:
+        st.info("No sign-ins recorded yet.")
+        return
+    users = sorted({r["email"] for r in rows})
+    f1, f2 = st.columns([2, 1])
+    with f1:
+        who = st.multiselect("User", users, placeholder="All users")
+    with f2:
+        state = st.selectbox("Status", ["All", "Active", "Signed out", "Timed out"])
+    rows = [r for r in rows if (not who or r["email"] in who) and (state == "All" or r["state"] == state)]
+    active = sum(1 for r in rows if r["state"] == "Active")
+    st.caption(f"{len(rows)} session(s), {active} active now. A session with no activity for "
+               f"{ac.IDLE_MINUTES} minutes counts as ended at its last activity.")
+
+    def _dur(r):
+        end = datetime.fromisoformat(r["out"] or r["last_seen"])
+        mins = int((end - datetime.fromisoformat(r["signed_in"])).total_seconds() // 60)
+        return f"{mins // 60}h {mins % 60}m" if mins >= 60 else f"{mins}m"
+
+    st.dataframe(pd.DataFrame([{
+        "User": r["name"], "Email": r["email"], "Project": r.get("project", ""), "Sign-in method": r["method"],
+        "Signed in": _fmt_time(r["signed_in"]),
+        "Signed out": _fmt_time(r["out"]) if r["out"] else "—",
+        "Status": r["state"], "Duration": _dur(r),
+    } for r in rows]), hide_index=True, use_container_width=True, height=min(600, 38 + 35 * len(rows)))
+
+
+def _set_user_role(key):
+    """Role dropdown changed in RBAC Management."""
+    users, roles = load_rbac()
+    if key in users:
+        new_role = st.session_state[f"rbac_role_{key}"]
+        ac.apply_role(users[key], new_role)
+        save_rbac(users, roles)
+        st.toast(f"{users[key].get('name', key)} is now {new_role}")
+
+
 def render_rbac_tab():
     render_dashboard_header("Access Control")
     st.markdown(
         '<div class="workbench-header"><div class="accent-line"></div>'
         '<h1 class="workbench-title">Access Control</h1>'
-        '<p class="workbench-desc">Manage user roles and permissions — control who can approve, reject, suggest, or edit glossary terms.</p>'
+        '<p class="workbench-desc">Assign roles, review role requests and add users.</p>'
         '</div>',
         unsafe_allow_html=True,
     )
 
-    perms = get_current_user_permissions()
-    if not perms.get("can_manage_rbac") and st.session_state.user_role != "Administrator":
-        st.warning("🔒 You do not have permission to manage RBAC settings. Contact an Administrator.")
-        # Show read-only view of current user's permissions
-        st.markdown("#### Your Permissions")
-        st.markdown(f"- **Approve Terms:** {'✅ Yes' if perms.get('can_approve') else '❌ No'}")
-        st.markdown(f"- **Reject Terms:** {'✅ Yes' if perms.get('can_reject') else '❌ No'}")
-        st.markdown(f"- **Suggest Terms:** {'✅ Yes' if perms.get('can_suggest') else '❌ No'}")
-        st.markdown(f"- **Edit Glossary:** {'✅ Yes' if perms.get('can_edit_glossary') else '❌ No'}")
+    if not _is_admin():
+        st.warning("🔒 Only admins can manage users and roles. Use **Request a role** to ask for more access.")
         return
 
-    rbac_tab1, rbac_tab2, rbac_tab3 = st.tabs([":material/group: Users & Permissions", ":material/admin_panel_settings: Roles", ":material/person_add: Add User"])
+    me = st.session_state.logged_in_email
+    pending = ac.list_requests("PENDING")
+    rbac_tab1, rbac_tab2, rbac_tab3, rbac_tab4 = st.tabs([
+        ":material/group: Users",
+        f":material/how_to_reg: Role Requests{f' ({len(pending)})' if pending else ''}",
+        ":material/admin_panel_settings: Roles",
+        ":material/person_add: Add User"])
 
-    # ── Tab 1: Users & Permissions ────────────────────────────────────────────
+    # ── Users ────────────────────────────────────────────────────────────────
     with rbac_tab1:
-        st.markdown("#### User Permissions")
-        st.caption("Assign roles and fine-grained permissions to each user.")
-
-        rbac_users = st.session_state.rbac_users
-        rbac_roles = st.session_state.rbac_roles
-
-        for user_key, user_perms in list(rbac_users.items()):
-            display_name = user_perms.get("name", user_key)
-            user_email = user_perms.get("email", user_key)
-            is_current = user_email == st.session_state.get("logged_in_email", "")
-            with st.expander(f"{'🟢' if is_current else '⚪'} {display_name} ({user_email})  —  {user_perms.get('role', 'Reader')}", expanded=is_current):
-                col1, col2, col_del = st.columns([1, 2, 0.3])
-                with col1:
-                    available_roles = list(rbac_roles.keys())
-                    current_role_idx = available_roles.index(user_perms.get("role", "Reader")) if user_perms.get("role", "Reader") in available_roles else 0
-                    new_role = st.selectbox(
-                        "Role",
-                        available_roles,
-                        index=current_role_idx,
-                        key=f"rbac_role_{user_key}",
-                    )
-                    if new_role != user_perms.get("role"):
-                        # Auto-apply role defaults
-                        role_defaults = rbac_roles.get(new_role, {})
-                        st.session_state.rbac_users[user_key]["role"] = new_role
-                        st.session_state.rbac_users[user_key]["can_approve"] = role_defaults.get("can_approve", False)
-                        st.session_state.rbac_users[user_key]["can_reject"] = role_defaults.get("can_reject", False)
-                        st.session_state.rbac_users[user_key]["can_suggest"] = role_defaults.get("can_suggest", False)
-                        st.session_state.rbac_users[user_key]["can_edit_glossary"] = role_defaults.get("can_edit_glossary", False)
-                        save_rbac(st.session_state.rbac_users, st.session_state.rbac_roles)
-                        st.rerun()
-                with col2:
-                    st.markdown("**Permissions Override:**")
-                    p_col0, p_col1, p_col2, p_col3, p_col4 = st.columns(5)
-                    with p_col0:
-                        read = st.checkbox("Read", value=user_perms.get("can_read", False), key=f"rbac_read_{user_key}")
-                    with p_col1:
-                        approve = st.checkbox("Approve", value=user_perms.get("can_approve", False), key=f"rbac_approve_{user_key}")
-                    with p_col2:
-                        reject = st.checkbox("Reject", value=user_perms.get("can_reject", False), key=f"rbac_reject_{user_key}")
-                    with p_col3:
-                        suggest = st.checkbox("Suggest", value=user_perms.get("can_suggest", False), key=f"rbac_suggest_{user_key}")
-                    with p_col4:
-                        edit_gl = st.checkbox("Edit Glossary", value=user_perms.get("can_edit_glossary", False), key=f"rbac_edit_{user_key}")
-
-                    # Persist changes
-                    st.session_state.rbac_users[user_key]["can_read"] = read
-                    st.session_state.rbac_users[user_key]["can_approve"] = approve
-                    st.session_state.rbac_users[user_key]["can_reject"] = reject
-                    st.session_state.rbac_users[user_key]["can_suggest"] = suggest
-                    st.session_state.rbac_users[user_key]["can_edit_glossary"] = edit_gl
-                    save_rbac(st.session_state.rbac_users, st.session_state.rbac_roles)
-                with col_del:
-                    st.markdown("<br>", unsafe_allow_html=True)
-                    if not is_current:
-                        if st.button("🗑️", key=f"rbac_del_{user_key}", help=f"Delete user {display_name}"):
-                            del st.session_state.rbac_users[user_key]
-                            save_rbac(st.session_state.rbac_users, st.session_state.rbac_roles)
+        users, roles = load_rbac()
+        q = st.text_input("Search users", placeholder="Name or email", key="rbac_search").strip().lower()
+        role_names = list(ac.ROLES)
+        shown = [(k, u) for k, u in sorted(users.items(), key=lambda x: (role_names.index(x[1].get("role", ac.DEFAULT_ROLE)), x[1].get("name", x[0]).lower()))
+                 if not q or q in k or q in u.get("name", "").lower()]
+        st.caption(f"{len(shown)} user(s)")
+        for key, u in shown:
+            name = u.get("name", key)
+            with st.container(border=True):
+                c1, c2, c3 = st.columns([3, 2, 0.6], vertical_alignment="center")
+                with c1:
+                    badge = " · You" if key == me else ""
+                    st.markdown(f"**{_html.escape(name)}**{badge}  \n"
+                                f"<span style='color:#6B7280;font-size:13px'>{_html.escape(key)} · "
+                                f"{'Microsoft' if not u.get('password') else 'Password'} sign-in</span>",
+                                unsafe_allow_html=True)
+                with c2:
+                    current = u.get("role", ac.DEFAULT_ROLE)
+                    # the dropdown always shows the stored role (it may have changed elsewhere, e.g. a request)
+                    st.session_state[f"rbac_role_{key}"] = current
+                    st.selectbox("Role", role_names, key=f"rbac_role_{key}", on_change=_set_user_role, args=(key,),
+                                 label_visibility="collapsed", help=ac.ROLE_HELP[current])
+                with c3:
+                    if key != me:
+                        if st.button("", icon=":material/delete:", key=f"rbac_del_{key}", help=f"Delete {name}"):
+                            del users[key]
+                            save_rbac(users, roles)
                             st.rerun()
 
-    # ── Tab 2: Roles ─────────────────────────────────────────────────────────
+    # ── Role requests ───────────────────────────────────────────────────────
     with rbac_tab2:
-        st.markdown("#### Role Definitions")
-        st.caption("Each role defines default permissions applied when assigning a user to that role.")
+        if not pending:
+            st.info("No role requests waiting.")
+        for r in pending:
+            with st.container(border=True):
+                c1, c2, c3 = st.columns([4, 1, 1], vertical_alignment="center")
+                with c1:
+                    st.markdown(f"**{_html.escape(r['name'])}** ({_html.escape(r['email'])}) wants "
+                                f"**{r['requested_role']}** (now {r['current_role']}) · {_fmt_time(r['created_at'])}")
+                    if r["reason"]:
+                        st.caption(f"“{r['reason']}”")
+                with c2:
+                    if st.button("Approve", type="primary", key=f"rr_ok_{r['id']}", use_container_width=True):
+                        users, roles = load_rbac()
+                        if r["email"] in users:
+                            ac.apply_role(users[r["email"]], r["requested_role"])
+                            save_rbac(users, roles)
+                        ac.decide_request(r["id"], True, me)
+                        st.toast(f"{r['name']} is now {r['requested_role']}")
+                        st.rerun()
+                with c3:
+                    if st.button("Reject", key=f"rr_no_{r['id']}", use_container_width=True):
+                        ac.decide_request(r["id"], False, me)
+                        st.rerun()
+        done = [r for r in ac.list_requests() if r["status"] != "PENDING"]
+        if done:
+            st.markdown("#### Decided")
+            st.dataframe(pd.DataFrame([{
+                "User": r["name"], "Email": r["email"], "Requested": r["requested_role"], "Decision": r["status"].title(),
+                "By": r["decided_by"], "On": _fmt_time(r["decided_at"])} for r in reversed(done)]),
+                hide_index=True, use_container_width=True)
 
-        rbac_roles = st.session_state.rbac_roles
-        role_data = []
-        for role_name, role_perms in rbac_roles.items():
-            role_data.append({
-                "Role": role_name,
-                "Read": "✅" if role_perms.get("can_read") else "❌",
-                "Approve": "✅" if role_perms.get("can_approve") else "❌",
-                "Reject": "✅" if role_perms.get("can_reject") else "❌",
-                "Suggest": "✅" if role_perms.get("can_suggest") else "❌",
-                "Edit Glossary": "✅" if role_perms.get("can_edit_glossary") else "❌",
-                "Manage RBAC": "✅" if role_perms.get("can_manage_rbac") else "❌",
-            })
-        st.table(pd.DataFrame(role_data))
-
-        st.markdown("---") 
-        st.markdown("#### Add Custom Role")
-        with st.form("add_role_form", clear_on_submit=True):
-            new_role_name = st.text_input("Role Name", placeholder="e.g. Data Steward")
-            rc0, rc1, rc2, rc3, rc4, rc5 = st.columns(6)
-            with rc0:
-                nr_read = st.checkbox("Can Read", value=True, key="nr_read")
-            with rc1:
-                nr_approve = st.checkbox("Can Approve", key="nr_approve")
-            with rc2:
-                nr_reject = st.checkbox("Can Reject", key="nr_reject")
-            with rc3:
-                nr_suggest = st.checkbox("Can Suggest", value=True, key="nr_suggest")
-            with rc4:
-                nr_edit = st.checkbox("Can Edit Glossary", key="nr_edit")
-            with rc5:
-                nr_manage = st.checkbox("Can Manage RBAC", key="nr_manage")
-            if st.form_submit_button("Add Role", type="primary"):
-                if not new_role_name.strip():
-                    st.error("Role name is required.")
-                elif new_role_name.strip() in rbac_roles:
-                    st.warning(f"Role '{new_role_name}' already exists.")
-                else:
-                    st.session_state.rbac_roles[new_role_name.strip()] = {
-                        "can_read": nr_read,
-                        "can_approve": nr_approve,
-                        "can_reject": nr_reject,
-                        "can_suggest": nr_suggest,
-                        "can_edit_glossary": nr_edit,
-                        "can_manage_rbac": nr_manage,
-                    }
-                    save_rbac(st.session_state.rbac_users, st.session_state.rbac_roles)
-                    st.success(f"✅ Role '{new_role_name.strip()}' created.")
-                    st.rerun()
-
-    # ── Tab 3: Add User ──────────────────────────────────────────────────────
+    # ── Roles ────────────────────────────────────────────────────────────────
     with rbac_tab3:
-        st.markdown("#### Add New User")
-        st.caption("Add a user by their email address. Default password is `user321`. The user can log in with this email and password.")
+        st.markdown("#### Roles")
+        st.table(pd.DataFrame([{
+            "Role": name, "What they can do": ac.ROLE_HELP[name],
+            "Read": "✅" if p["can_read"] else "❌", "Suggest": "✅" if p["can_suggest"] else "❌",
+            "Approve / Reject": "✅" if p["can_approve"] else "❌", "Edit Glossary": "✅" if p["can_edit_glossary"] else "❌",
+            "Manage users": "✅" if p["can_manage_rbac"] else "❌",
+        } for name, p in ac.ROLES.items()]))
+        st.caption("New registrations start as Contributor. Users and roles are shared by all projects; "
+                   "every admin can assign roles and see the activity log.")
+
+    # ── Add user ─────────────────────────────────────────────────────────────
+    with rbac_tab4:
+        st.markdown("#### Add a user")
+        st.caption("People can also register themselves on the sign-in page (as Contributor). Leave the password "
+                   "empty for someone who will sign in with Microsoft.")
         with st.form("add_user_form", clear_on_submit=True):
-            new_user_email = st.text_input("Email ID", placeholder="e.g. john@company.com")
-            new_user_display_name = st.text_input("Display Name", placeholder="e.g. John D.")
-            _existing_roles = list(st.session_state.rbac_roles.keys())
-            _default_role_idx = _existing_roles.index("Reader") if "Reader" in _existing_roles else 0
-            new_user_role = st.selectbox("Assign Role", _existing_roles, index=_default_role_idx)
-            if st.form_submit_button("Add User", type="primary"):
-                if not new_user_email.strip():
-                    st.error("Email ID is required.")
-                elif "@" not in new_user_email:
+            new_user_email = st.text_input("Email", placeholder="e.g. john@company.com")
+            new_user_display_name = st.text_input("Display name", placeholder="e.g. John D.")
+            new_user_role = st.selectbox("Role", list(ac.ROLES), index=list(ac.ROLES).index(ac.DEFAULT_ROLE))
+            new_user_pw = st.text_input("Temporary password (optional)", type="password", help="At least 8 characters.")
+            if st.form_submit_button("Add user", type="primary"):
+                users, roles = load_rbac()
+                key = ac.norm(new_user_email)
+                if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", key):
                     st.error("Please enter a valid email address.")
-                elif new_user_email.strip().lower() in st.session_state.rbac_users:
-                    st.warning(f"User '{new_user_email}' already exists.")
+                elif key in users:
+                    st.warning(f"{key} already has an account.")
+                elif new_user_pw and len(new_user_pw) < 8:
+                    st.error("The password must be at least 8 characters.")
                 else:
-                    role_defaults = st.session_state.rbac_roles.get(new_user_role, {})
-                    email_key = new_user_email.strip().lower()
-                    display_name = new_user_display_name.strip() if new_user_display_name.strip() else email_key
-                    st.session_state.rbac_users[email_key] = {
-                        "name": display_name,
-                        "email": email_key,
-                        "password": "user321",
-                        "role": new_user_role,
-                        "can_read": role_defaults.get("can_read", True),
-                        "can_approve": role_defaults.get("can_approve", False),
-                        "can_reject": role_defaults.get("can_reject", False),
-                        "can_suggest": role_defaults.get("can_suggest", False),
-                        "can_edit_glossary": role_defaults.get("can_edit_glossary", False),
-                    }
-                    save_rbac(st.session_state.rbac_users, st.session_state.rbac_roles)
-                    st.success(f"✅ User '{display_name}' ({email_key}) added with role '{new_user_role}'. Default password: `user321`")
-                    st.rerun()
+                    users[key] = ac.apply_role(ac.new_user(new_user_display_name or key, key, new_user_pw or None,
+                                                           auth="password" if new_user_pw else "microsoft"), new_user_role)
+                    save_rbac(users, roles)
+                    st.success(f"✅ Added {key} as {new_user_role}.")
 
 
 def main():
@@ -4942,6 +5304,8 @@ def main():
     if not st.session_state.get('logged_in', False):
         render_login_page()
         return
+    _refresh_current_user()
+    _init_project_data()
 
     load_css('style.css')
     render_sidebar()
@@ -4958,6 +5322,8 @@ def main():
     elif tab in ("Glossary Hub", "Master Glossary"): render_master_glossary_tab()
     elif tab == "Semantic Search": render_semantic_search_tab()
     elif tab == "RBAC Management": render_rbac_tab()
+    elif tab == "Activity Log": render_activity_log_tab()
+    elif tab == "Request Role": render_request_role_tab()
     else:
         render_dashboard_header(tab)
         st.info(f"The '{tab}' module is currently under construction.")

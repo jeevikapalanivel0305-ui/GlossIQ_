@@ -2,7 +2,9 @@ import json
 import os
 from datetime import datetime
 
-MASTER_STORE = "backend/glossary_master.json"
+from backend.projects import ProjectPath
+
+MASTER_STORE = ProjectPath("glossary_master.json")   # per project
 RBAC_STORE = "backend/rbac_store.json"
 
 # ── Default RBAC data (used when no persisted file exists) ─────────────────
