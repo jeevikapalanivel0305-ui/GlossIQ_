@@ -72,11 +72,9 @@ def _pending_project_from_cookie():
 
 
 def _render_project_step():
-    if _ms_logged_in():
-        st.info(f"Signed in with Microsoft as **{_html.escape(_ms_email() or 'your account')}**. "
-                "Choose your project to continue.")
     st.markdown("##### Project")
-    st.caption("New to GlossIQ? Choose **Register as a new user** above first.")
+    if not _ms_logged_in():
+        st.caption("New to GlossIQ? Choose **Register as a new user** above first.")
     names = [name for _, name in projects.list_projects()]
     choice = st.selectbox("Project", names + [_NEW_PROJECT], key="login_project_choice",
                           label_visibility="collapsed")
@@ -223,6 +221,18 @@ _LOGIN_CSS = """
 .st-key-login_card button[kind="secondary"] { border-radius: 10px !important; }
 .st-key-login_card button[kind="tertiary"] { color: #6B7280 !important; }
 .st-key-login_card button[kind="tertiary"]:hover { color: #C90000 !important; }
+.st-key-ms_login_btn button {
+    background: #FFFFFF !important; color: #1F2937 !important; border: 1px solid #C9CDD4 !important;
+    border-radius: 10px !important; min-height: 48px; font-weight: 600 !important; font-size: 15px !important;
+}
+.st-key-ms_login_btn button:hover { background: #F7F8FA !important; border-color: #9CA3AF !important; }
+.st-key-ms_login_btn button p::before {
+    content: ""; display: inline-block; width: 18px; height: 18px; margin-right: 12px; vertical-align: -3px;
+    background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect x='1' y='1' width='9' height='9' fill='%23F25022'/><rect x='11' y='1' width='9' height='9' fill='%237FBA00'/><rect x='1' y='11' width='9' height='9' fill='%2300A4EF'/><rect x='11' y='11' width='9' height='9' fill='%23FFB900'/></svg>") no-repeat center / contain;
+}
+.gq-ms-note { margin-top: 18px; padding: 12px 14px; border-radius: 10px; background: #F8F9FB;
+              border: 1px solid #EEF0F3; font-size: 13px; line-height: 1.55; color: #4B5563; }
+.gq-ms-note b { color: #111827; }
 .gq-legal { text-align: center; font-size: 12px; color: #9CA3AF; margin-top: 18px; }
 
 @media (max-width: 900px) {
@@ -262,6 +272,10 @@ _LOGIN_HERO = f"""
 
 def _login_card_heading():
     """Card title and subtitle for the current login step."""
+    if _ms_configured():
+        if not _ms_logged_in():
+            return "Welcome to GlossIQ", "Sign in or register with your Microsoft work account."
+        return "Choose your project", f"Signed in as <b>{_html.escape(_ms_email() or 'your Microsoft account')}</b>"
     proj = st.session_state.get("login_project")
     if proj:
         return "Sign in", f"to the <b>{_html.escape(proj['name'])}</b> project"
@@ -286,7 +300,36 @@ def render_login_page():
                     unsafe_allow_html=True)
 
 
+def _render_microsoft_login_card():
+    """Microsoft is the way in: the first Microsoft sign-in registers the account (as Contributor),
+    then the person picks a project and enters its passcode."""
+    _err = st.session_state.pop("_login_error", None)
+    if _err:
+        st.error(_err)
+    if not _ms_logged_in():
+        st.button("Continue with Microsoft", key="ms_login_btn", use_container_width=True,
+                  on_click=st.login, args=("microsoft",))
+        st.markdown(
+            '<div class="gq-ms-note"><b>New to GlossIQ?</b> Use the same button: signing in with your Microsoft '
+            'work email registers you. New accounts start with read-only access; you can then ask an admin '
+            'for more.</div>', unsafe_allow_html=True)
+        return
+    # Back from Microsoft. A project chosen before an earlier round trip may be waiting in a cookie.
+    proj = st.session_state.get("login_project") or _pending_project_from_cookie()
+    if proj:
+        st.session_state.login_project = proj
+        _complete_microsoft_signin()
+        return
+    _render_project_step()
+    if st.button("Not you? Sign out of Microsoft", key="ms_switch_account", type="tertiary",
+                 icon=":material/logout:"):
+        st.logout()
+
+
 def _render_login_card():
+    if _ms_configured():
+        _render_microsoft_login_card()
+        return
     _err = st.session_state.pop("_login_error", None)
     if _err:
         st.error(_err)
