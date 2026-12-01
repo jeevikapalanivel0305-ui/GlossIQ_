@@ -59,9 +59,8 @@ st.markdown("""
 
 _NEW_PROJECT = "➕ Create a new project"
 _PENDING_PROJECT_COOKIE = "glossiq_project"
-# Suggested titles for a new project (the dropdown also accepts a title you type).
-_PROJECT_TITLES = ["Finance", "Sales", "Marketing", "Human Resources", "Supply Chain", "Procurement",
-                   "Operations", "Manufacturing", "Customer", "Product", "Risk & Compliance", "IT"]
+# Titles offered when creating a new project
+_PROJECT_TITLES = ["Amcor", "Demo"]
 
 
 def _pending_project_from_cookie():
@@ -83,11 +82,8 @@ def _render_project_step():
                           label_visibility="collapsed")
     with st.form("project_form"):
         if choice == _NEW_PROJECT:
-            taken = {n.lower() for _, n in projects.list_projects()}
-            new_name = st.selectbox("Project title", [t for t in _PROJECT_TITLES if t.lower() not in taken],
-                                    index=None, accept_new_options=True,
-                                    placeholder="Choose a title or type your own",
-                                    help="Pick a suggested title from the list, or type a new one and press Enter.")
+            new_name = st.selectbox("Project title", _PROJECT_TITLES, index=None,
+                                    placeholder="Choose a project title")
             c1, c2 = st.columns(2)
             with c1:
                 code = st.text_input("Set a project passcode", type="password", help="At least 4 characters. "
@@ -102,10 +98,7 @@ def _render_project_step():
                 new_name = (new_name or "").strip()
                 slug = projects.slugify(new_name)
                 if not slug:
-                    st.error("Choose or type a project title.")
-                elif slug == projects.DEMO:
-                    # "demo" maps to GlossIQ's original data; it is only created from [projects] in secrets
-                    st.error("This project name is reserved. Choose another name.")
+                    st.error("Choose a project title.")
                 elif projects.exists(slug):
                     st.error("A project with this name already exists. Pick it from the list instead.")
                 elif len(code) < 4:
