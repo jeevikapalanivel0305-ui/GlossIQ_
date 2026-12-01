@@ -80,10 +80,17 @@ def _render_project_step():
     names = [name for _, name in projects.list_projects()]
     choice = st.selectbox("Project", names + [_NEW_PROJECT], key="login_project_choice",
                           label_visibility="collapsed")
+    title_choice = None
+    if choice == _NEW_PROJECT:
+        # outside the form, so picking "Create a new project" shows the name box straight away
+        title_choice = st.selectbox("Project title", _PROJECT_TITLES + [_NEW_PROJECT], index=None,
+                                    key="login_new_title", placeholder="Choose a project title")
     with st.form("project_form"):
         if choice == _NEW_PROJECT:
-            new_name = st.selectbox("Project title", _PROJECT_TITLES, index=None,
-                                    placeholder="Choose a project title")
+            if title_choice == _NEW_PROJECT:
+                new_name = st.text_input("New project title", placeholder="e.g. Contoso Finance")
+            else:
+                new_name = title_choice
             c1, c2 = st.columns(2)
             with c1:
                 code = st.text_input("Set a project passcode", type="password", help="At least 4 characters. "
