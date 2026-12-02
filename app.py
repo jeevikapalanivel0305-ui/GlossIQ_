@@ -341,7 +341,7 @@ def _render_login_card():
                         _queue_cookie(_LOGIN_COOKIE, "", 0)
                     _sign_in(key, "Password")
                     st.rerun()
-        if saved:
+        if saved and _cookie(_LOGIN_COOKIE):
             if st.button("Forget the saved email and password", key="forget_login_btn", type="tertiary",
                          icon=":material/delete:"):
                 _queue_cookie(_LOGIN_COOKIE, "", 0)
@@ -676,11 +676,24 @@ _SESSION_DAYS = 7
 _LOGIN_COOKIE, _LOGIN_DAYS = "glossiq_login", 365
 
 
+def _default_login():
+    """Sign-in filled in by default on every browser: [login] default_email / default_password in
+    Streamlit secrets (kept out of the code, as the repo is public)."""
+    try:
+        cfg = st.secrets.get("login") or {}
+    except Exception:
+        return {}
+    if not cfg.get("default_email"):
+        return {}
+    return {"email": cfg.get("default_email", ""), "password": cfg.get("default_password", "")}
+
+
 def _saved_login():
-    """{email, password} remembered in this browser, if the person ticked "Remember"."""
+    """{email, password} remembered in this browser, else the default sign-in from secrets."""
     if st.session_state.get("_login_forgotten"):
         return {}
-    return credential_store.unseal(_cookie(_LOGIN_COOKIE), _cred_key(), max_age=_LOGIN_DAYS * 86400) or {}
+    return (credential_store.unseal(_cookie(_LOGIN_COOKIE), _cred_key(), max_age=_LOGIN_DAYS * 86400)
+            or _default_login())
 _COOKIE_MAX = 3800    # browsers drop cookies over ~4 KB
 
 
