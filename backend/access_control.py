@@ -234,6 +234,12 @@ def send_email(to_list, subject, body, settings, graph_app=None):
     if not to_list:
         return False, "No recipients"
     settings = dict(settings or {})
+    # also accept the key names the rejection emails use (sender_email / sender_password)
+    if settings.get("sender_email"):
+        settings.setdefault("sender", settings["sender_email"])
+        settings.setdefault("smtp_user", settings["sender_email"])
+    if settings.get("sender_password"):
+        settings.setdefault("smtp_password", settings["sender_password"])
     sender = settings.get("sender")
     if not sender:
         return False, "No sender address set in [email] sender"
