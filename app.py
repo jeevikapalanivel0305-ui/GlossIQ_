@@ -131,40 +131,16 @@ def _choose_login_project(proj):
 
 
 def _render_register_form():
-    """Register with GlossIQ (no project needed yet). New accounts are Contributors."""
-    st.caption("New accounts start as **Contributor** (read-only). After you sign in you can "
-               "request the Member or Admin role; an admin approves it.")
-    with st.form("register_form"):
-        reg_name = st.text_input("Full name", placeholder="e.g. Priya Sharma")
-        reg_email = st.text_input("Work email", placeholder="you@company.com")
-        rp1, rp2 = st.columns(2)
-        with rp1:
-            reg_pw = st.text_input("Password", type="password", help="At least 8 characters.")
-        with rp2:
-            reg_pw2 = st.text_input("Confirm password", type="password")
-        reg_submit = st.form_submit_button("Register", type="primary", use_container_width=True)
-
-        if reg_submit:
-            key = ac.norm(reg_email)
-            users, roles = load_rbac()
-            if not reg_name.strip() or not key or not reg_pw:
-                st.error("Name, email and password are required.")
-            elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", key):
-                st.error("Please enter a valid email address.")
-            elif key in users:
-                st.error("This email is already registered. Sign in instead"
-                         + (" with Microsoft." if not users[key].get("password") else "."))
-            elif len(reg_pw) < 8:
-                st.error("The password must be at least 8 characters.")
-            elif reg_pw != reg_pw2:
-                st.error("The passwords don't match.")
-            else:
-                users[key] = ac.new_user(reg_name, key, reg_pw)
-                save_rbac(users, roles)
-                st.session_state["_registered_msg"] = (f"Account created for {key}. Now choose your project, "
-                                                       "enter its passcode and sign in.")
-                st.session_state["_switch_to_signin"] = True
-                st.rerun()
+    """Register with GlossIQ: only with a Microsoft work account. The first Microsoft sign-in
+    creates the account (as Contributor)."""
+    st.caption("Register with your Microsoft work account. New accounts start as **Contributor** "
+               "(read-only); after you sign in you can request the Member or Admin role.")
+    if _ms_configured():
+        st.button("Register with Microsoft", key="ms_login_btn", use_container_width=True,
+                  on_click=st.login, args=("microsoft",))
+    else:
+        st.warning("Registration uses Microsoft sign-in, which isn't set up on this site yet. "
+                   "Ask your GlossIQ admin to set it up.")
 
 
 _LOGIN_CSS = """
@@ -288,7 +264,7 @@ def _login_card_heading():
         return "Sign in", f"to the <b>{_html.escape(proj['name'])}</b> project"
     mode = st.session_state.get(f"login_top_mode_{st.session_state.get('_login_mode_ver', 0)}")
     if mode == "Register as a new user" and not _ms_logged_in():
-        return "Create your account", "Register once, then sign in to your project."
+        return "Create your account", "Register with your Microsoft work account."
     return "Welcome to GlossIQ", "Choose your project and enter its passcode, or register as a new user."
 
 
@@ -399,7 +375,8 @@ def _render_login_card():
                 if not key or not password.strip():
                     st.error("Please enter both email and password.")
                 elif not rec:
-                    st.error("No account with this email. Register first: click Change, then 'Register as a new user'.")
+                    st.error("No account with this email. Register first with your Microsoft account: "
+                             "click Change, then 'Register as a new user'.")
                 elif not rec.get("password"):
                     st.error("This account signs in with Microsoft. Use 'Sign in with Microsoft'.")
                 elif not ac.check_password(rec, password):
