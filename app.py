@@ -407,15 +407,30 @@ def load_css(file_name):
 def set_nav_tab(tab_name):
     st.session_state.selected_tab = tab_name
 
+_PV_FIELD_KEYS = {"account_name": "mp_ac_Microsoft Purview", "tenant_id": "mp_te_Microsoft Purview",
+                  "client_id": "mp_ci_Microsoft Purview", "client_secret": "mp_cs_Microsoft Purview"}
+
+
+def _purview_secret_defaults():
+    """iLink's Purview credentials from [purview] in secrets: only for the Demo project.
+    Every other project (e.g. Amcor) uses only the credentials entered for it in Integrations."""
+    if st.session_state.get("project_slug", projects.DEMO) != projects.DEMO:
+        return {}
+    return dict(st.secrets.get("purview", {}) or {})
+
+
+def _reset_purview_creds():
+    """Purview fields as the current project starts: the Demo defaults, or empty."""
+    d = _purview_secret_defaults()
+    st.session_state.connector_creds = {f"purview_{f}": d.get(f, "") for f in
+                                        ("account_name", "tenant_id", "client_id", "client_secret")}
+    for f, k in _PV_FIELD_KEYS.items():
+        st.session_state.pop(k, None)
+
+
 # Initialize Session State
-_purview_defaults = st.secrets.get("purview", {})
 if 'connector_creds' not in st.session_state:
-    st.session_state.connector_creds = {
-        'purview_account_name': _purview_defaults.get('account_name', ''),
-        'purview_tenant_id': _purview_defaults.get('tenant_id', ''),
-        'purview_client_id': _purview_defaults.get('client_id', ''),
-        'purview_client_secret': _purview_defaults.get('client_secret', '')
-    }
+    _reset_purview_creds()
 if 'purview_search_results' not in st.session_state:
     st.session_state.purview_search_results = []
 if 'tables_metadata' not in st.session_state:
@@ -645,8 +660,6 @@ def _img_tag(filename, size=24):
     except FileNotFoundError:
         return "🔌"
 
-_PV_FIELD_KEYS = {"account_name": "mp_ac_Microsoft Purview", "tenant_id": "mp_te_Microsoft Purview",
-                  "client_id": "mp_ci_Microsoft Purview", "client_secret": "mp_cs_Microsoft Purview"}
 
 
 def _cred_key():
@@ -718,7 +731,7 @@ def _remember_session():
     if not email:
         return
     creds = st.session_state.get("connector_creds", {})
-    defaults = {f"purview_{k}": v for k, v in (st.secrets.get("purview", {}) or {}).items()}
+    defaults = {f"purview_{k}": v for k, v in _purview_secret_defaults().items()}
     keep = {k: v for k, v in creds.items() if k.startswith("purview_")}
     payload = {"email": email, "method": st.session_state.get("signin_method", "Password"),
                "project": st.session_state.get("project_slug"),
@@ -936,6 +949,7 @@ def _connect_purview(creds):
 
 def _apply_saved_integrations():
     """Fill in and connect every integration stored for this project."""
+    _reset_purview_creds()   # nothing of another project's (or iLink's) Purview account carries over
     saved = _saved_integrations()
     if not saved:
         return
@@ -3165,7 +3179,7 @@ def _resolve_purview_target(connector, row, cache):
 def _purview_connector():
     """Authenticated Purview connector for the active credentials. Raises on failure."""
     creds    = st.session_state.get("connector_creds", {})
-    _sec_pur = st.secrets.get("purview", {})
+    _sec_pur = _purview_secret_defaults()
     # Credentials entered in Integrations win as a full set; secrets are only the default.
     # Never mix fields from the two, or one tenant's IDs would be sent with another's secret.
     _fields = ("account_name", "tenant_id", "client_id", "client_secret")
@@ -4009,7 +4023,7 @@ def render_master_glossary_tab():
                 _purview_cfg = _connectors.get("Microsoft Purview", {})
                 _db_cfg      = _connectors.get("Databricks Unity", {})
                 creds        = st.session_state.get("connector_creds", {})
-                _sec_pur     = st.secrets.get("purview", {})
+                _sec_pur     = _purview_secret_defaults()
                 _has_purview_creds = bool((creds.get("purview_account_name") or _sec_pur.get("account_name")) and (creds.get("purview_client_id") or _sec_pur.get("client_id")))
                 _purview_on  = (_purview_cfg.get("status") == "Connected") or _has_purview_creds
                 _db_on       = _db_cfg.get("status") == "Connected"
@@ -4181,7 +4195,7 @@ def render_master_glossary_tab():
                 _purview_cfg = _connectors.get("Microsoft Purview", {})
                 _db_cfg = _connectors.get("Databricks Unity", {})
                 _creds = st.session_state.get("connector_creds", {})
-                _sec_pur = st.secrets.get("purview", {})
+                _sec_pur = _purview_secret_defaults()
                 _has_purview_creds = bool((_creds.get("purview_account_name") or _sec_pur.get("account_name")) and (_creds.get("purview_client_id") or _sec_pur.get("client_id")))
                 _purview_on = (_purview_cfg.get("status") == "Connected") or _has_purview_creds
                 _db_on = _db_cfg.get("status") == "Connected"
