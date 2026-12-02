@@ -310,9 +310,12 @@ def _render_login_card():
         _complete_microsoft_signin()
 
     if True:   # email + password sign-in
+        saved = _saved_login()
         with st.form("login_form"):
-            email = st.text_input("Email", placeholder="Enter your registered email")
-            password = st.text_input("Password", type="password", placeholder="Enter your password")
+            email = st.text_input("Email", value=saved.get("email", ""), placeholder="Enter your registered email")
+            password = st.text_input("Password", type="password", value=saved.get("password", ""),
+                                     placeholder="Enter your password")
+            remember = st.checkbox("Remember my email and password on this browser", value=True)
             submitted = st.form_submit_button("Sign In", type="primary", use_container_width=True)
 
             if submitted:
@@ -331,8 +334,19 @@ def _render_login_card():
                     if ac.needs_rehash(rec):   # stored as plain text by an older version
                         rec["password"] = ac.hash_password(password)
                         save_rbac(users, roles)
+                    if remember:
+                        _queue_cookie(_LOGIN_COOKIE, credential_store.seal({"email": key, "password": password},
+                                                                           _cred_key()), _LOGIN_DAYS)
+                    elif saved:
+                        _queue_cookie(_LOGIN_COOKIE, "", 0)
                     _sign_in(key, "Password")
                     st.rerun()
+        if saved:
+            if st.button("Forget the saved email and password", key="forget_login_btn", type="tertiary",
+                         icon=":material/delete:"):
+                _queue_cookie(_LOGIN_COOKIE, "", 0)
+                st.session_state["_login_forgotten"] = True
+                st.rerun()
 
 
     # ── Change password ──────────────────────────────────────────────────
@@ -658,6 +672,15 @@ def _cred_key():
 # with _cred_key().
 _SESSION_COOKIE = "glossiq_session"
 _SESSION_DAYS = 7
+# The email + password remembered for the login form (encrypted with _cred_key())
+_LOGIN_COOKIE, _LOGIN_DAYS = "glossiq_login", 365
+
+
+def _saved_login():
+    """{email, password} remembered in this browser, if the person ticked "Remember"."""
+    if st.session_state.get("_login_forgotten"):
+        return {}
+    return credential_store.unseal(_cookie(_LOGIN_COOKIE), _cred_key(), max_age=_LOGIN_DAYS * 86400) or {}
 _COOKIE_MAX = 3800    # browsers drop cookies over ~4 KB
 
 
