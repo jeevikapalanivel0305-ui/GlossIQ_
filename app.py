@@ -80,8 +80,6 @@ def _pending_project_from_cookie():
 
 def _render_project_step():
     st.markdown("##### Project")
-    if not _ms_logged_in():
-        st.caption("New to GlossIQ? Choose **Register as a new user** above first.")
     existing = dict((name, slug) for slug, name in projects.list_projects())
     titles = list(existing) + [t for t in _PROJECT_TITLES if projects.slugify(t) not in existing.values()]
     # one dropdown: existing projects, Amcor and Demo, and "Create a new project"
@@ -135,14 +133,6 @@ def _choose_login_project(proj):
     st.rerun()
 
 
-_CODE_MINUTES = 10      # an emailed code is valid this long
-_CODE_TRIES = 5         # wrong codes allowed before a new code is needed
-
-
-def _code_digest(pending, code):
-    return hmac.new(pending["salt"], f"{pending['email']}:{code}".encode(), hashlib.sha256).hexdigest()
-
-
 def _graph_mail_app():
     """App registration that sends email with Microsoft Graph (needs the Mail.Send application
     permission): graph_tenant_id / graph_client_id / graph_client_secret in [email] if set,
@@ -154,110 +144,6 @@ def _graph_mail_app():
     ms = ((st.secrets.get("auth") or {}).get("microsoft") or {})
     tenant = (ms.get("server_metadata_url") or "").split("login.microsoftonline.com/")[-1].split("/")[0]
     return {"client_id": ms.get("client_id"), "client_secret": ms.get("client_secret"), "tenant_id": tenant}
-
-
-def _send_verification_code(pending):
-    """Email a new 6-digit code for this registration. Returns (ok, message)."""
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    graph_app = _graph_mail_app()
-    body = (f"Hello {pending['name']},\n\n"
-            f"Your GlossIQ verification code is: {code}\n\n"
-            f"Enter it on the GlossIQ registration page within {_CODE_MINUTES} minutes.\n"
-            "If you didn't try to register, you can ignore this email.")
-    ok, msg = ac.send_email([pending["email"]], f"GlossIQ verification code: {code}", body,
-                            st.secrets.get("email") or {}, graph_app)
-    if ok:
-        pending["salt"] = secrets.token_bytes(16)
-        pending.update(code=_code_digest(pending, code), expires=time.time() + _CODE_MINUTES * 60,
-                       tries=0, sent_at=time.time())
-    return ok, msg
-
-
-def _render_register_form():
-    """Register with any email: GlossIQ emails a code, and the account is created once the code
-    is entered. New accounts are Contributors."""
-    pending = st.session_state.get("_reg_pending")
-    if pending and pending.get("code"):
-        _render_verify_code_step(pending)
-        return
-    st.caption("New accounts start as **Contributor** (read-only). After you sign in you can "
-               "request the Member or Admin role; an admin approves it.")
-    with st.form("register_form"):
-        reg_name = st.text_input("Full name", placeholder="e.g. Priya Sharma")
-        reg_email = st.text_input("Email", placeholder="you@company.com")
-        rp1, rp2 = st.columns(2)
-        with rp1:
-            reg_pw = st.text_input("Password", type="password", help="At least 8 characters.")
-        with rp2:
-            reg_pw2 = st.text_input("Confirm password", type="password")
-        reg_submit = st.form_submit_button("Send verification code", type="primary", use_container_width=True)
-
-        if reg_submit:
-            key = ac.norm(reg_email)
-            users, _ = load_rbac()
-            if not reg_name.strip() or not key or not reg_pw:
-                st.error("Name, email and password are required.")
-            elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", key):
-                st.error("Please enter a valid email address.")
-            elif key in users:
-                st.error("This email is already registered. Sign in instead.")
-            elif len(reg_pw) < 8:
-                st.error("The password must be at least 8 characters.")
-            elif reg_pw != reg_pw2:
-                st.error("The passwords don't match.")
-            else:
-                pending = {"name": reg_name.strip(), "email": key, "password": ac.hash_password(reg_pw)}
-                with st.spinner(f"Sending a code to {key}..."):
-                    ok, msg = _send_verification_code(pending)
-                if ok:
-                    st.session_state["_reg_pending"] = pending
-                    st.rerun()
-                else:
-                    st.error(f"Couldn't send the verification email. {msg}")
-
-
-def _render_verify_code_step(pending):
-    st.info(f"We emailed a 6-digit code to **{_html.escape(pending['email'])}**. "
-            f"Enter it below within {_CODE_MINUTES} minutes. Check your junk folder if you can't see it.")
-    with st.form("verify_code_form"):
-        code = st.text_input("Verification code", max_chars=6, placeholder="123456")
-        if st.form_submit_button("Verify and create account", type="primary", use_container_width=True):
-            code = (code or "").strip()
-            if time.time() > pending["expires"]:
-                st.error("This code has expired. Click **Send a new code**.")
-            elif pending["tries"] >= _CODE_TRIES:
-                st.error("Too many wrong codes. Click **Send a new code**.")
-            elif not hmac.compare_digest(_code_digest(pending, code), pending["code"]):
-                pending["tries"] += 1
-                left = _CODE_TRIES - pending["tries"]
-                st.error("That code isn't right." + (f" {left} tries left." if left else " Send a new code."))
-            else:
-                users, roles = load_rbac()
-                if pending["email"] in users:
-                    st.error("This email is already registered. Sign in instead.")
-                else:
-                    rec = ac.new_user(pending["name"], pending["email"])
-                    rec["password"] = pending["password"]
-                    users[pending["email"]] = rec
-                    save_rbac(users, roles)
-                    st.session_state.pop("_reg_pending", None)
-                    st.session_state["_registered_msg"] = (f"Email verified and account created for {pending['email']}. "
-                                                           "Now choose your project, enter its passcode and sign in.")
-                    st.session_state["_switch_to_signin"] = True
-                    st.rerun()
-    c1, c2 = st.columns(2)
-    with c1:
-        if st.button("Send a new code", use_container_width=True, key="reg_resend"):
-            if time.time() - pending.get("sent_at", 0) < 30:
-                st.warning("Please wait a few seconds before asking for another code.")
-            else:
-                ok, msg = _send_verification_code(pending)
-                (st.success if ok else st.error)("A new code is on its way." if ok else
-                                                 f"Couldn't send the verification email. {msg}")
-    with c2:
-        if st.button("Use a different email", use_container_width=True, key="reg_change_email"):
-            st.session_state.pop("_reg_pending", None)
-            st.rerun()
 
 
 _LOGIN_CSS = """
@@ -372,21 +258,14 @@ _LOGIN_HERO = f"""
 
 def _login_card_heading():
     """Card title and subtitle for the current login step."""
-    if _ms_configured():
-        if not _ms_logged_in():
-            return "Welcome to GlossIQ", "Sign in or register with your Microsoft work account."
-        return "Choose your project", f"Signed in as <b>{_html.escape(_ms_email() or 'your Microsoft account')}</b>"
     proj = st.session_state.get("login_project")
     if proj:
         return "Sign in", f"to the <b>{_html.escape(proj['name'])}</b> project"
-    mode = st.session_state.get(f"login_top_mode_{st.session_state.get('_login_mode_ver', 0)}")
-    if mode == "Register as a new user" and not _ms_logged_in():
-        return "Create your account", "Register with your email. We'll send you a code to verify it."
-    return "Welcome to GlossIQ", "Choose your project and enter its passcode, or register as a new user."
+    return "Welcome to GlossIQ", "Choose your project and enter its passcode."
 
 
 def render_login_page():
-    """Login page: Microsoft sign-in, email + password sign-in, and self-registration (as Contributor)."""
+    """Login page: choose the project (passcode), then sign in with email + password."""
     st.markdown(_LOGIN_CSS, unsafe_allow_html=True)
     hero, card = st.columns([1.08, 1], gap="large", vertical_alignment="center")
     with hero:
@@ -400,54 +279,12 @@ def render_login_page():
                     unsafe_allow_html=True)
 
 
-def _render_microsoft_login_card():
-    """Microsoft is the way in: the first Microsoft sign-in registers the account (as Contributor),
-    then the person picks a project and enters its passcode."""
-    _err = st.session_state.pop("_login_error", None)
-    if _err:
-        st.error(_err)
-    if not _ms_logged_in():
-        st.button("Continue with Microsoft", key="ms_login_btn", use_container_width=True,
-                  on_click=st.login, args=("microsoft",))
-        st.markdown(
-            '<div class="gq-ms-note"><b>New to GlossIQ?</b> Use the same button: signing in with your Microsoft '
-            'work email registers you. New accounts start with read-only access; you can then ask an admin '
-            'for more.</div>', unsafe_allow_html=True)
-        return
-    # Back from Microsoft. A project chosen before an earlier round trip may be waiting in a cookie.
-    proj = st.session_state.get("login_project") or _pending_project_from_cookie()
-    if proj:
-        st.session_state.login_project = proj
-        _complete_microsoft_signin()
-        return
-    _render_project_step()
-    if st.button("Not you? Sign out of Microsoft", key="ms_switch_account", type="tertiary",
-                 icon=":material/logout:"):
-        st.logout()
-
-
 def _render_login_card():
-    if _ms_configured():
-        _render_microsoft_login_card()
-        return
     _err = st.session_state.pop("_login_error", None)
     if _err:
         st.error(_err)
 
-    # New users register with GlossIQ first; then they choose a project and sign in
-    if st.session_state.pop("_switch_to_signin", False):   # a new widget key resets the switch to Sign in
-        st.session_state["_login_mode_ver"] = st.session_state.get("_login_mode_ver", 0) + 1
-    if not _ms_logged_in() and not st.session_state.get("login_project"):
-        _top = st.segmented_control("Account", ["Sign in", "Register as a new user"], default="Sign in",
-                                    key=f"login_top_mode_{st.session_state.get('_login_mode_ver', 0)}",
-                                    label_visibility="collapsed", width="stretch") or "Sign in"
-        if _top != "Sign in":
-            _render_register_form()
-            return
-    _done = st.session_state.pop("_registered_msg", None)
-    if _done:
-        st.success(_done)
-
+    # Accounts are added by an admin (Access Control); there is no self-registration.
     # Step 1: project. Back from Microsoft, the project chosen before leaving is in a cookie.
     proj = st.session_state.get("login_project")
     if not proj and _ms_logged_in():
@@ -472,13 +309,6 @@ def _render_login_card():
     if _ms_logged_in():
         _complete_microsoft_signin()
 
-    if _ms_configured():
-        if st.button("Sign in with Microsoft", icon=":material/login:", type="primary",
-                     use_container_width=True, key="ms_login_btn"):
-            st.login("microsoft")
-        st.markdown("<p style='text-align:center; font-size:12px; color:#9CA3AF; margin:10px 0 4px;'>"
-                    "or use your email and password</p>", unsafe_allow_html=True)
-
     if True:   # email + password sign-in
         with st.form("login_form"):
             email = st.text_input("Email", placeholder="Enter your registered email")
@@ -492,7 +322,7 @@ def _render_login_card():
                 if not key or not password.strip():
                     st.error("Please enter both email and password.")
                 elif not rec:
-                    st.error("No account with this email. Register first: click Change, then 'Register as a new user'.")
+                    st.error("No account with this email. Ask a GlossIQ admin to add you.")
                 elif not rec.get("password"):
                     st.error("This account signs in with Microsoft. Use 'Sign in with Microsoft'.")
                 elif not ac.check_password(rec, password):
@@ -943,7 +773,7 @@ def _ms_email():
 
 
 def _complete_microsoft_signin():
-    """Signed in with Microsoft: open the GlossIQ session, registering the account the first time."""
+    """Signed in with Microsoft: open the GlossIQ session for an existing account (no self-registration)."""
     email = _ms_email()
     if not email:
         st.error("Microsoft did not share an email address for this account.")
@@ -952,8 +782,10 @@ def _complete_microsoft_signin():
         return
     users, roles = load_rbac()
     if email not in users:
-        users[email] = ac.new_user(st.user.get("name") or email, email, auth="microsoft")
-        save_rbac(users, roles)
+        st.session_state["_login_error"] = f"{email} has no GlossIQ account. Ask a GlossIQ admin to add you."
+        st.session_state.pop("login_project", None)
+        st.logout()
+        return
     _sign_in(email, "Microsoft")
     st.rerun()
 
