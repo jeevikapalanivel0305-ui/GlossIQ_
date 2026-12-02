@@ -77,20 +77,21 @@ def _render_project_step():
     st.markdown("##### Project")
     if not _ms_logged_in():
         st.caption("New to GlossIQ? Choose **Register as a new user** above first.")
-    names = [name for _, name in projects.list_projects()]
-    choice = st.selectbox("Project", names + [_NEW_PROJECT], key="login_project_choice",
-                          label_visibility="collapsed")
-    title_choice = None
-    if choice == _NEW_PROJECT:
-        # outside the form, so picking "Create a new project" shows the name box straight away
-        title_choice = st.selectbox("Project title", _PROJECT_TITLES + [_NEW_PROJECT], index=None,
-                                    key="login_new_title", placeholder="Choose a project title")
+    existing = dict((name, slug) for slug, name in projects.list_projects())
+    titles = list(existing) + [t for t in _PROJECT_TITLES if projects.slugify(t) not in existing.values()]
+    # one dropdown: existing projects, Amcor and Demo, and "Create a new project"
+    choice = st.selectbox("Project title", titles + [_NEW_PROJECT], index=None, key="login_project_choice",
+                          placeholder="Choose a project title")
+    if choice is None:
+        return
+    slug_existing = existing.get(choice)
+    creating = slug_existing is None
     with st.form("project_form"):
-        if choice == _NEW_PROJECT:
-            if title_choice == _NEW_PROJECT:
+        if creating:
+            if choice == _NEW_PROJECT:
                 new_name = st.text_input("New project title", placeholder="e.g. Contoso Finance")
             else:
-                new_name = title_choice
+                new_name = choice
             c1, c2 = st.columns(2)
             with c1:
                 code = st.text_input("Set a project passcode", type="password", help="At least 4 characters. "
@@ -101,11 +102,11 @@ def _render_project_step():
         else:
             code = st.text_input("Project passcode", type="password", placeholder=f"Passcode for {choice}")
         if st.form_submit_button("Continue", type="primary", use_container_width=True):
-            if choice == _NEW_PROJECT:
+            if creating:
                 new_name = (new_name or "").strip()
                 slug = projects.slugify(new_name)
                 if not slug:
-                    st.error("Choose a project title.")
+                    st.error("Enter a project title.")
                 elif projects.exists(slug):
                     st.error("A project with this name already exists. Pick it from the list instead.")
                 elif len(code) < 4:
@@ -113,13 +114,11 @@ def _render_project_step():
                 elif code != code2:
                     st.error("The passcodes don't match.")
                 else:
-                    _choose_login_project({"slug": slug, "name": new_name.strip(), "new_hash": ac.hash_password(code)})
+                    _choose_login_project({"slug": slug, "name": new_name, "new_hash": ac.hash_password(code)})
+            elif not projects.check_passcode(slug_existing, code):
+                st.error("Incorrect project passcode.")
             else:
-                slug = next(s for s, n in projects.list_projects() if n == choice)
-                if not projects.check_passcode(slug, code):
-                    st.error("Incorrect project passcode.")
-                else:
-                    _choose_login_project({"slug": slug, "name": choice})
+                _choose_login_project({"slug": slug_existing, "name": choice})
 
 
 def _choose_login_project(proj):
