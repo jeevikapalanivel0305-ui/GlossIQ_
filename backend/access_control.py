@@ -243,6 +243,7 @@ def send_email(to_list, subject, body, settings, graph_app=None):
     sender = settings.get("sender")
     if not sender:
         return False, "No sender address set in [email] sender"
+    smtp_error = None
     if settings.get("smtp_host"):
         try:
             msg = EmailMessage()
@@ -255,7 +256,7 @@ def send_email(to_list, subject, body, settings, graph_app=None):
                 s.send_message(msg)
             return True, f"Emailed {', '.join(to_list)}"
         except Exception as e:
-            return False, f"SMTP failed: {e}"
+            smtp_error = f"SMTP failed: {e}"   # try Microsoft Graph next, if it is set up
     if graph_app and graph_app.get("client_id") and graph_app.get("client_secret") and graph_app.get("tenant_id"):
         try:
             tok = requests.post(
@@ -274,10 +275,10 @@ def send_email(to_list, subject, body, settings, graph_app=None):
                 timeout=20)
             if r.status_code == 202:
                 return True, f"Emailed {', '.join(to_list)}"
-            return False, f"Graph sendMail refused ({r.status_code}): the app needs the Mail.Send permission, or set up SMTP"
+            return False, ((smtp_error + ". ") if smtp_error else "") +                 f"Graph sendMail refused ({r.status_code}): the app needs the Mail.Send application permission"
         except Exception as e:
             return False, f"Email failed: {e}"
-    return False, "Email is not set up (no SMTP or Microsoft app settings)"
+    return False, smtp_error or "Email is not set up (no SMTP or Microsoft app settings)"
 
 
 # ── Saved integration credentials, per user, encrypted with the server key ─────────────────────

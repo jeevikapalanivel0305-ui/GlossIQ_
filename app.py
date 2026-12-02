@@ -143,12 +143,23 @@ def _code_digest(pending, code):
     return hmac.new(pending["salt"], f"{pending['email']}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
+def _graph_mail_app():
+    """App registration that sends email with Microsoft Graph (needs the Mail.Send application
+    permission): graph_tenant_id / graph_client_id / graph_client_secret in [email] if set,
+    otherwise the Microsoft sign-in app in [auth.microsoft]."""
+    em = st.secrets.get("email") or {}
+    if em.get("graph_client_id"):
+        return {"client_id": em.get("graph_client_id"), "client_secret": em.get("graph_client_secret"),
+                "tenant_id": em.get("graph_tenant_id")}
+    ms = ((st.secrets.get("auth") or {}).get("microsoft") or {})
+    tenant = (ms.get("server_metadata_url") or "").split("login.microsoftonline.com/")[-1].split("/")[0]
+    return {"client_id": ms.get("client_id"), "client_secret": ms.get("client_secret"), "tenant_id": tenant}
+
+
 def _send_verification_code(pending):
     """Email a new 6-digit code for this registration. Returns (ok, message)."""
     code = f"{secrets.randbelow(1_000_000):06d}"
-    ms = ((st.secrets.get("auth") or {}).get("microsoft") or {})
-    tenant = (ms.get("server_metadata_url") or "").split("login.microsoftonline.com/")[-1].split("/")[0]
-    graph_app = {"client_id": ms.get("client_id"), "client_secret": ms.get("client_secret"), "tenant_id": tenant}
+    graph_app = _graph_mail_app()
     body = (f"Hello {pending['name']},\n\n"
             f"Your GlossIQ verification code is: {code}\n\n"
             f"Enter it on the GlossIQ registration page within {_CODE_MINUTES} minutes.\n"
@@ -5147,9 +5158,7 @@ def _fmt_time(iso):
 def _notify_admins_of_request(req):
     """Email every admin about a new role request. Returns (ok, message)."""
     admins = [u.get("email", k) for k, u in load_rbac()[0].items() if u.get("role") == ac.ROLE_ADMIN]
-    ms = ((st.secrets.get("auth") or {}).get("microsoft") or {})
-    tenant = (ms.get("server_metadata_url") or "").split("login.microsoftonline.com/")[-1].split("/")[0]
-    graph_app = {"client_id": ms.get("client_id"), "client_secret": ms.get("client_secret"), "tenant_id": tenant}
+    graph_app = _graph_mail_app()
     body = (f"{req['name']} ({req['email']}) requested the {req['requested_role']} role in GlossIQ.\n"
             f"Current role: {req['current_role']}\n"
             f"Reason: {req['reason'] or '(none given)'}\n\n"
