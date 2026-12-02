@@ -7,6 +7,10 @@ import sys
 import base64
 import html as _html
 import re
+import time
+import secrets
+import hashlib
+import hmac
 import requests
 from datetime import datetime
 
@@ -131,51 +135,57 @@ def _choose_login_project(proj):
     st.rerun()
 
 
-_MS_CONSUMER_DOMAINS = {"outlook.com", "hotmail.com", "live.com", "msn.com", "passport.com",
-                        "outlook.in", "hotmail.co.uk", "live.in", "live.co.uk"}
+_CODE_MINUTES = 10      # an emailed code is valid this long
+_CODE_TRIES = 5         # wrong codes allowed before a new code is needed
 
 
-def _is_microsoft_email(email):
-    """True if the email is a Microsoft account: a work/school account in Microsoft Entra ID
-    (Microsoft 365), or an Outlook/Hotmail/Live address. Asks Microsoft's public realm lookup.
-    Returns (ok, message)."""
-    domain = email.rsplit("@", 1)[-1].lower()
-    if domain in _MS_CONSUMER_DOMAINS:
-        return True, ""
-    try:
-        r = requests.get("https://login.microsoftonline.com/getuserrealm.srf",
-                         params={"login": email, "json": 1}, timeout=10)
-        realm = r.json()
-    except Exception:
-        return False, "Couldn't check the email with Microsoft right now. Please try again."
-    kind = realm.get("NameSpaceType")
-    if kind == "Managed" or (kind == "Federated" and (realm.get("DomainName") or "").lower() != "live.com"):
-        return True, ""
-    return False, ("This isn't a Microsoft email. Register with your Microsoft work email "
-                   "(the one you use for Outlook / Teams), or an Outlook or Hotmail address.")
+def _code_digest(pending, code):
+    return hmac.new(pending["salt"], f"{pending['email']}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _send_verification_code(pending):
+    """Email a new 6-digit code for this registration. Returns (ok, message)."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    ms = ((st.secrets.get("auth") or {}).get("microsoft") or {})
+    tenant = (ms.get("server_metadata_url") or "").split("login.microsoftonline.com/")[-1].split("/")[0]
+    graph_app = {"client_id": ms.get("client_id"), "client_secret": ms.get("client_secret"), "tenant_id": tenant}
+    body = (f"Hello {pending['name']},\n\n"
+            f"Your GlossIQ verification code is: {code}\n\n"
+            f"Enter it on the GlossIQ registration page within {_CODE_MINUTES} minutes.\n"
+            "If you didn't try to register, you can ignore this email.")
+    ok, msg = ac.send_email([pending["email"]], f"GlossIQ verification code: {code}", body,
+                            st.secrets.get("email") or {}, graph_app)
+    if ok:
+        pending["salt"] = secrets.token_bytes(16)
+        pending.update(code=_code_digest(pending, code), expires=time.time() + _CODE_MINUTES * 60,
+                       tries=0, sent_at=time.time())
+    return ok, msg
 
 
 def _render_register_form():
-    """Register with GlossIQ using a Microsoft email (no project needed yet). New accounts are Contributors."""
-    st.caption("Register with your **Microsoft email** (the one you use for Outlook / Teams). "
-               "New accounts start as **Contributor** (read-only); after you sign in you can "
-               "request the Member or Admin role.")
+    """Register with any email: GlossIQ emails a code, and the account is created once the code
+    is entered. New accounts are Contributors."""
+    pending = st.session_state.get("_reg_pending")
+    if pending and pending.get("code"):
+        _render_verify_code_step(pending)
+        return
+    st.caption("New accounts start as **Contributor** (read-only). After you sign in you can "
+               "request the Member or Admin role; an admin approves it.")
     with st.form("register_form"):
         reg_name = st.text_input("Full name", placeholder="e.g. Priya Sharma")
-        reg_email = st.text_input("Microsoft email", placeholder="you@company.com")
+        reg_email = st.text_input("Email", placeholder="you@company.com")
         rp1, rp2 = st.columns(2)
         with rp1:
-            reg_pw = st.text_input("Set a GlossIQ password", type="password", help="At least 8 characters. "
-                                   "This is a password for GlossIQ only, not your Microsoft password.")
+            reg_pw = st.text_input("Password", type="password", help="At least 8 characters.")
         with rp2:
             reg_pw2 = st.text_input("Confirm password", type="password")
-        reg_submit = st.form_submit_button("Register", type="primary", use_container_width=True)
+        reg_submit = st.form_submit_button("Send verification code", type="primary", use_container_width=True)
 
         if reg_submit:
             key = ac.norm(reg_email)
-            users, roles = load_rbac()
+            users, _ = load_rbac()
             if not reg_name.strip() or not key or not reg_pw:
-                st.error("Name, Microsoft email and password are required.")
+                st.error("Name, email and password are required.")
             elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", key):
                 st.error("Please enter a valid email address.")
             elif key in users:
@@ -185,16 +195,58 @@ def _render_register_form():
             elif reg_pw != reg_pw2:
                 st.error("The passwords don't match.")
             else:
-                ok, msg = _is_microsoft_email(key)
-                if not ok:
-                    st.error(msg)
+                pending = {"name": reg_name.strip(), "email": key, "password": ac.hash_password(reg_pw)}
+                with st.spinner(f"Sending a code to {key}..."):
+                    ok, msg = _send_verification_code(pending)
+                if ok:
+                    st.session_state["_reg_pending"] = pending
+                    st.rerun()
                 else:
-                    users[key] = ac.new_user(reg_name, key, reg_pw)
+                    st.error(f"Couldn't send the verification email. {msg}")
+
+
+def _render_verify_code_step(pending):
+    st.info(f"We emailed a 6-digit code to **{_html.escape(pending['email'])}**. "
+            f"Enter it below within {_CODE_MINUTES} minutes. Check your junk folder if you can't see it.")
+    with st.form("verify_code_form"):
+        code = st.text_input("Verification code", max_chars=6, placeholder="123456")
+        if st.form_submit_button("Verify and create account", type="primary", use_container_width=True):
+            code = (code or "").strip()
+            if time.time() > pending["expires"]:
+                st.error("This code has expired. Click **Send a new code**.")
+            elif pending["tries"] >= _CODE_TRIES:
+                st.error("Too many wrong codes. Click **Send a new code**.")
+            elif not hmac.compare_digest(_code_digest(pending, code), pending["code"]):
+                pending["tries"] += 1
+                left = _CODE_TRIES - pending["tries"]
+                st.error("That code isn't right." + (f" {left} tries left." if left else " Send a new code."))
+            else:
+                users, roles = load_rbac()
+                if pending["email"] in users:
+                    st.error("This email is already registered. Sign in instead.")
+                else:
+                    rec = ac.new_user(pending["name"], pending["email"])
+                    rec["password"] = pending["password"]
+                    users[pending["email"]] = rec
                     save_rbac(users, roles)
-                    st.session_state["_registered_msg"] = (f"Account created for {key}. Now choose your project, "
-                                                           "enter its passcode and sign in.")
+                    st.session_state.pop("_reg_pending", None)
+                    st.session_state["_registered_msg"] = (f"Email verified and account created for {pending['email']}. "
+                                                           "Now choose your project, enter its passcode and sign in.")
                     st.session_state["_switch_to_signin"] = True
                     st.rerun()
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Send a new code", use_container_width=True, key="reg_resend"):
+            if time.time() - pending.get("sent_at", 0) < 30:
+                st.warning("Please wait a few seconds before asking for another code.")
+            else:
+                ok, msg = _send_verification_code(pending)
+                (st.success if ok else st.error)("A new code is on its way." if ok else
+                                                 f"Couldn't send the verification email. {msg}")
+    with c2:
+        if st.button("Use a different email", use_container_width=True, key="reg_change_email"):
+            st.session_state.pop("_reg_pending", None)
+            st.rerun()
 
 
 _LOGIN_CSS = """
@@ -318,7 +370,7 @@ def _login_card_heading():
         return "Sign in", f"to the <b>{_html.escape(proj['name'])}</b> project"
     mode = st.session_state.get(f"login_top_mode_{st.session_state.get('_login_mode_ver', 0)}")
     if mode == "Register as a new user" and not _ms_logged_in():
-        return "Create your account", "Register with your Microsoft email."
+        return "Create your account", "Register with your email. We'll send you a code to verify it."
     return "Welcome to GlossIQ", "Choose your project and enter its passcode, or register as a new user."
 
 
@@ -738,7 +790,6 @@ def _img_tag(filename, size=24):
     except FileNotFoundError:
         return "🔌"
 
-_NEW_CONN = "Enter new credentials"
 _PV_FIELD_KEYS = {"account_name": "mp_ac_Microsoft Purview", "tenant_id": "mp_te_Microsoft Purview",
                   "client_id": "mp_ci_Microsoft Purview", "client_secret": "mp_cs_Microsoft Purview"}
 
@@ -760,15 +811,13 @@ def _cred_key():
     return base64.urlsafe_b64encode(hashlib.sha256(b"glossiq-credentials:" + seed.encode()).digest()).decode()
 
 
-# -- Keep the sign-in, the active Purview connection and saved connections across page refreshes --
+# -- Keep the sign-in and the active Purview connection across page refreshes --
 # A refresh starts a new Streamlit session (session_state is empty) and Streamlit Cloud wipes the
-# server's disk on every redeploy, so both are also kept in the browser. The sign-in cookie is
-# encrypted with _cred_key(); saved connections are already encrypted with their own PINs, so their
-# browser copy needs no server key and survives key or secret changes.
-_SESSION_COOKIE, _SAVED_COOKIE = "glossiq_session", "glossiq_saved"
-_SESSION_DAYS, _SAVED_DAYS = 7, 3650
-_COOKIE_MAX = 3800    # browsers drop cookies over ~4 KB, so larger values are split
-_SAVED_CHUNKS = 8     # glossiq_saved_0 .. _7
+# server's disk on every redeploy, so they are also kept in the browser, in a cookie encrypted
+# with _cred_key().
+_SESSION_COOKIE = "glossiq_session"
+_SESSION_DAYS = 7
+_COOKIE_MAX = 3800    # browsers drop cookies over ~4 KB
 
 
 def _cookie(name):
@@ -807,46 +856,8 @@ def _forget_session():
     _queue_cookie(_SESSION_COOKIE, "", 0)
 
 
-def _read_saved_cookie():
-    """{user: exported records} kept in the browser (split over glossiq_saved_0.., zlib + base64)."""
-    import zlib
-    parts = []
-    for i in range(_SAVED_CHUNKS):
-        part = _cookie(f"{_SAVED_COOKIE}_{i}")
-        if not part:
-            break
-        parts.append(part)
-    if parts:
-        try:
-            return json.loads(zlib.decompress(base64.urlsafe_b64decode("".join(parts))))
-        except Exception:
-            return {}
-    # copy written by the previous version (one cookie, encrypted with the server key)
-    return credential_store.unseal(_cookie(_SAVED_COOKIE), _cred_key()) or {}
-
-
-def _remember_saved_connections():
-    """This user's saved connections (PIN-encrypted, PINs hashed) -> browser cookies."""
-    import zlib
-    email = st.session_state.get("logged_in_email", "")
-    if not email:
-        return
-    if "_saved_cookie_cache" not in st.session_state:
-        st.session_state["_saved_cookie_cache"] = _read_saved_cookie()
-    all_users = st.session_state["_saved_cookie_cache"]
-    all_users[email] = credential_store.export_records(email)
-    value = base64.urlsafe_b64encode(zlib.compress(json.dumps(all_users, separators=(",", ":")).encode(), 9)).decode()
-    chunks = [value[i:i + _COOKIE_MAX] for i in range(0, len(value), _COOKIE_MAX)]
-    if len(chunks) > _SAVED_CHUNKS:
-        print(f"GlossIQ: saved connections too large for the browser ({len(value)} bytes)")
-        return
-    for i in range(_SAVED_CHUNKS):
-        _queue_cookie(f"{_SAVED_COOKIE}_{i}", chunks[i] if i < len(chunks) else "", _SAVED_DAYS)
-    _queue_cookie(_SAVED_COOKIE, "", 0)   # remove the previous version's cookie
-
-
 def _restore_from_browser():
-    """Once per session: sign back in and reload the connection and saved connections from cookies."""
+    """Once per session: sign back in from the browser cookie."""
     if not st.session_state.get("_session_restored"):
         st.session_state["_session_restored"] = True
         data = credential_store.unseal(_cookie(_SESSION_COOKIE), _cred_key(), max_age=_SESSION_DAYS * 86400)
@@ -879,13 +890,6 @@ def _restore_from_browser():
                     # an app registration reconnects by itself; a device-code sign-in is asked again
                     st.session_state.fabric_sql_connected = data["fabric_sql"].get("auth") != "device_code"
                 _remember_session()   # slide the 7-day window
-    email = st.session_state.get("logged_in_email", "")
-    if email and st.session_state.get("_saved_imported_for") != email:
-        st.session_state["_saved_imported_for"] = email
-        browser = _read_saved_cookie()
-        credential_store.import_records(email, browser.get(email))
-        if credential_store.list_titles(email) or browser.get(email):
-            _remember_saved_connections()   # also copies server-only connections into the browser
 
 
 def _sync_cookies():
@@ -1019,9 +1023,17 @@ def _integration_creds(name):
     return creds
 
 
+def _project_store_key():
+    """Integration credentials are kept per project: everyone in the project shares them."""
+    return f"project:{st.session_state.get('project_slug') or projects.current()}"
+
+
 def _saved_integrations():
-    return ac.load_integrations(st.session_state.get("logged_in_email", ""),
-                                lambda t: credential_store.unseal(t, _cred_key()))
+    return ac.load_integrations(_project_store_key(), lambda t: credential_store.unseal(t, _cred_key()))
+
+
+def _store_integration(name, creds):
+    ac.save_integration(_project_store_key(), name, creds, lambda o: credential_store.seal(o, _cred_key()))
 
 
 def _connect_purview(creds):
@@ -1044,12 +1056,12 @@ def _connect_purview(creds):
 
 
 def _apply_saved_integrations():
-    """Fill in and connect every integration this user saved."""
+    """Fill in and connect every integration stored for this project."""
     saved = _saved_integrations()
     if not saved:
         return
     conns = st.session_state.integration_connectors
-    with st.spinner("Reconnecting your saved integrations..."):
+    with st.spinner("Connecting this project's integrations..."):
         for name, creds in saved.items():
             if name not in conns:
                 continue
@@ -1066,55 +1078,6 @@ def _apply_saved_integrations():
             conns[name]["last_sync"] = datetime.now().strftime("%I:%M %p") if ok else ""
             if not ok:
                 st.session_state.setdefault("_integration_restore_failed", []).append(name)
-
-
-@st.dialog("Save these credentials?")
-def _save_integration_dialog():
-    name, creds = st.session_state["_offer_save_integration"]
-    st.markdown(f"Connected to **{_html.escape(name)}**. Save these credentials to your account? "
-                f"Next time you sign in, {_html.escape(name)} is filled in and connected for you.")
-    st.caption("Stored encrypted on this GlossIQ server, only for your account.")
-    c1, c2 = st.columns(2)
-    with c1:
-        if st.button("Save credentials", type="primary", use_container_width=True, key="int_save_creds_yes"):
-            ac.save_integration(st.session_state.logged_in_email, name, creds,
-                                lambda o: credential_store.seal(o, _cred_key()))
-            st.session_state.pop("_offer_save_integration", None)
-            st.toast(f"{name} credentials saved")
-            st.rerun()
-    with c2:
-        if st.button("Not now", use_container_width=True, key="int_save_creds_no"):
-            st.session_state.pop("_offer_save_integration", None)
-            st.rerun()
-
-
-def _load_saved_purview_creds():
-    """Load button: check the PIN, then copy the saved values into the Purview fields."""
-    title = st.session_state.get("mp_saved_choice")
-    try:
-        creds = credential_store.unlock(st.session_state.get("logged_in_email", ""), title,
-                                        st.session_state.get("mp_saved_pin", ""), _cred_key())
-    except credential_store.PinError as e:
-        st.session_state["mp_saved_msg"] = (False, str(e))
-    else:
-        for f, k in _PV_FIELD_KEYS.items():
-            st.session_state[k] = creds.get(f, "")
-        st.session_state["mp_saved_msg"] = (True, f"Loaded '{title}'. Click Save & Connect.")
-    st.session_state["mp_saved_pin"] = ""
-
-
-def _delete_saved_purview_creds():
-    title = st.session_state.get("mp_saved_choice")
-    try:
-        credential_store.delete(st.session_state.get("logged_in_email", ""), title,
-                                st.session_state.get("mp_saved_pin", ""))
-    except credential_store.PinError as e:
-        st.session_state["mp_saved_msg"] = (False, f"Enter the right PIN to delete it. {e}")
-    else:
-        st.session_state["mp_saved_choice"] = _NEW_CONN
-        st.session_state["mp_saved_msg"] = (True, f"Deleted '{title}'.")
-        _remember_saved_connections()
-    st.session_state["mp_saved_pin"] = ""
 
 
 def _configure_integration_dialog(name):
@@ -1139,31 +1102,9 @@ def _show_connector_dialog(name):
         st.text_input("Default Channel", value=cfg.get('channel', '#data-governance'), key=f"int_ch_{name}")
     elif name == "Microsoft Purview":
         st.info("Authenticate to Microsoft Purview data map.")
-        _user = st.session_state.get("logged_in_email", "")
-        _saved = credential_store.list_titles(_user)
-        # Fields start from the active credentials; a saved connection overwrites them
+        # Fields start from the active credentials
         for _f, _k in _PV_FIELD_KEYS.items():
             st.session_state.setdefault(_k, st.session_state.connector_creds.get(f"purview_{_f}", ""))
-        if _saved:
-            st.selectbox("Saved connection", [_NEW_CONN] + _saved, key="mp_saved_choice",
-                         help="Pick credentials you saved earlier, enter their PIN and load them.")
-            _choice = st.session_state.get("mp_saved_choice", _NEW_CONN)
-            if _choice != _NEW_CONN:
-                if credential_store.has_pin(_user, _choice):
-                    st.text_input("PIN", type="password", max_chars=8, key="mp_saved_pin",
-                                  placeholder=f"PIN for '{_choice}'")
-                else:
-                    st.caption("Saved before PINs were added — load it, then connect and save it again with a PIN.")
-                _b1, _b2 = st.columns(2)
-                with _b1:
-                    st.button("Load credentials", type="primary", use_container_width=True, key="mp_saved_load",
-                              on_click=_load_saved_purview_creds)
-                with _b2:
-                    st.button("Delete saved connection", use_container_width=True, key="mp_saved_delete",
-                              on_click=_delete_saved_purview_creds)
-            _msg = st.session_state.pop("mp_saved_msg", None)
-            if _msg:
-                (st.success if _msg[0] else st.error)(_msg[1])
         st.text_input("Account Name", key=_PV_FIELD_KEYS["account_name"])
         st.text_input("Tenant ID", key=_PV_FIELD_KEYS["tenant_id"])
         st.text_input("Client ID", key=_PV_FIELD_KEYS["client_id"])
@@ -1202,18 +1143,14 @@ def _show_connector_dialog(name):
             st.session_state.integration_connectors[name]['status'] = 'Connected'
             st.session_state.integration_connectors[name]['last_sync'] = datetime.now().strftime("%I:%M %p")
             st.session_state.pop("_open_integration_config", None)
-            # New credentials (not the ones saved for this user): offer to save them for next time
+            # Kept for this project: every session in it is connected with these credentials
             _entered = _integration_creds(name)
-            if any(_entered.values()) and _saved_integrations().get(name) != _entered:
-                st.session_state["_offer_save_integration"] = (name, _entered)
+            if any(_entered.values()):
+                _store_integration(name, _entered)
             st.success(f"Connected to {name} successfully!")
             st.rerun()
-    if name in _saved_integrations():
-        st.caption("Your saved credentials for this connector are filled in each time you sign in.")
-        if st.button("Forget saved credentials", key=f"int_forget_{name}", icon=":material/delete:"):
-            ac.forget_integration(st.session_state.logged_in_email, name)
-            st.toast(f"Saved {name} credentials removed")
-            st.rerun()
+    st.caption(f"Once connected, these credentials are kept for the **{_html.escape(st.session_state.get('project_name') or 'current')}** "
+               "project, so every session in it is connected. Disconnect removes them.")
     with c2:
         if cfg['status'] == 'Connected':
             if st.button("Disconnect", use_container_width=True, key=f"int_disc_{name}"):
@@ -1221,6 +1158,7 @@ def _show_connector_dialog(name):
                 st.session_state.integration_connectors[name]['last_sync'] = ''
                 if name == "Microsoft Purview":
                     st.session_state.is_authenticated = False
+                ac.forget_integration(_project_store_key(), name)
                 st.session_state.pop("_open_integration_config", None)
                 st.rerun()
 
@@ -1234,8 +1172,6 @@ def render_integrations_tab():
     _open_cfg = st.session_state.pop("_open_integration_config", None)
     if _open_cfg and _open_cfg in connectors:
         _show_connector_dialog(_open_cfg)
-    elif st.session_state.get("_offer_save_integration"):
-        _save_integration_dialog()
     _failed = st.session_state.pop("_integration_restore_failed", None)
     if _failed:
         st.warning(f"Your saved credentials for {', '.join(_failed)} could not connect. Open the connector to check them.")
