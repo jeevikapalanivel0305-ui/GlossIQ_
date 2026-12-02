@@ -2450,14 +2450,17 @@ def _queue_source_label(table_meta):
 
 def _fabric_sql_creds():
     """Active Fabric SQL settings {server, database, tenant_id, client_id, client_secret, auth}: the ones the
-    user connected with, else [fabric_sql] in Streamlit secrets. auth is device_code or service_principal."""
+    user connected with, else [fabric_sql] in Streamlit secrets (iLink's database: Demo project only).
+    auth is device_code or service_principal."""
     c = st.session_state.get("fabric_sql_creds") or {}
     if c.get("server") and c.get("database"):
         return {**{f: c.get(f, "") for f in _FSQL_FIELDS}, "auth": c.get("auth") or _FSQL_APP}
-    try:
-        sec = dict(st.secrets.get("fabric_sql", {}) or {})
-    except Exception:
-        sec = {}
+    sec = {}
+    if st.session_state.get("project_slug", projects.DEMO) == projects.DEMO:
+        try:
+            sec = dict(st.secrets.get("fabric_sql", {}) or {})
+        except Exception:
+            sec = {}
     out = {f: sec.get(f, "") for f in _FSQL_FIELDS}
     out["auth"] = sec.get("auth") or (_FSQL_APP if out["client_id"] and out["client_secret"] else _FSQL_DEVICE)
     return out
@@ -2488,14 +2491,21 @@ def _fabric_sql_connected(new, msg, credential=None):
 
 
 
-# Remembered Fabric SQL connection: kept per GlossIQ user on the server and in that user's browser
+def _fabric_owner():
+    """A remembered Fabric SQL connection belongs to one user in one project, so a Demo connection
+    (iLink's database) is never reused in Amcor or another project."""
+    email = st.session_state.get("logged_in_email", "")
+    return f"{email}|{st.session_state.get('project_slug') or projects.DEMO}" if email else ""
+
+
+# Remembered Fabric SQL connection: kept per GlossIQ user and project on the server and in that user's browser
 # (Streamlit Cloud wipes the server disk on redeploy), both encrypted with _cred_key(). For device code
 # it holds the sign-in token cache (refresh token, no password); for an app registration, the settings.
 _FABRIC_COOKIE, _FABRIC_DAYS, _FABRIC_CHUNKS = "glossiq_fabric", 90, 4
 
 
 def _fabric_signin_remember(settings, signin=None):
-    email = st.session_state.get("logged_in_email", "")
+    email = _fabric_owner()
     if not email:
         return
     record = {"settings": settings, "cache": signin.export_cache() if signin else None}
@@ -2510,8 +2520,8 @@ def _fabric_signin_remember(settings, signin=None):
 
 
 def _fabric_signin_recall():
-    """The remembered Fabric SQL connection of the signed-in user, from the server or else the browser."""
-    email = st.session_state.get("logged_in_email", "")
+    """The remembered Fabric SQL connection of the signed-in user in this project, from the server or else the browser."""
+    email = _fabric_owner()
     if not email:
         return None
     record = credential_store.recall_signin("fabric_sql", email, _cred_key())
@@ -2530,7 +2540,7 @@ def _fabric_signin_recall():
 
 
 def _fabric_signin_forget():
-    credential_store.forget_signin("fabric_sql", st.session_state.get("logged_in_email", ""))
+    credential_store.forget_signin("fabric_sql", _fabric_owner())
     for i in range(_FABRIC_CHUNKS):
         _queue_cookie(f"{_FABRIC_COOKIE}_{i}", "", 0)
 
