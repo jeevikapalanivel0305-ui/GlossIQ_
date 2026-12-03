@@ -2188,11 +2188,15 @@ def render_search_tab():
             # Use individual checkboxes for clear single-click selection
             current_selected = []
             with st.container(key="asset_search_results"):
-                result_panel, _ = st.columns([0.72, 0.28])
+                result_panel, _ = st.columns([0.94, 0.06])
                 with result_panel:
+                    _hcb, _hname, _hloc, _htype = st.columns([0.28, 2.0, 3.6, 1.2], gap="small")
+                    _hname.caption("**Table**")
+                    _hloc.caption("**Location (database.schema) / qualified name**")
+                    _htype.caption("**Source type**")
                     for idx, row in results_df.iterrows():
                         qname = row.get('qualifiedName', '')
-                        col_cb, col_name, col_type = st.columns([0.28, 2.7, 1.4], gap="small")
+                        col_cb, col_name, col_loc, col_type = st.columns([0.28, 2.0, 3.6, 1.2], gap="small")
                         with col_cb:
                             checked = qname in saved_ids
                             if st.button(
@@ -2210,6 +2214,12 @@ def render_search_tab():
                                 st.rerun()
                         with col_name:
                             st.markdown(f"**{row.get('name', '')}**")
+                        with col_loc:
+                            # Same-named tables in different databases/schemas are told apart here
+                            _loc = _asset_location(qname)
+                            if _loc:
+                                st.markdown(f"`{_loc}`")
+                            st.caption(str(qname or "—"))
                         with col_type:
                             st.caption(_source_type_label(row.get('entityType', '')))
                         if checked:
