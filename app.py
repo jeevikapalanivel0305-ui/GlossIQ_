@@ -2431,6 +2431,14 @@ def _asset_location(qualified_name):
     return ".".join(parts[1:-1]) if len(parts) > 2 else ""
 
 
+def _table_location(meta):
+    """'DATABASE.SCHEMA' of a selected table (tables_metadata entry)."""
+    meta = meta or {}
+    if meta.get("database") and meta.get("schema"):
+        return f"{meta['database']}.{meta['schema']}"
+    return _asset_location(meta.get("qualifiedName"))
+
+
 def _cell_str(row, *cols):
     """First non-empty, non-NaN value among the given columns of a row, as a stripped string."""
     for c in cols:
@@ -2827,10 +2835,10 @@ def render_glossary_tab():
             st.session_state.industry = st.session_state.perm_cache['glossary_industry']
             st.session_state.ai_options = st.session_state.perm_cache['glossary_options']
         
-        selected_asset_names = [m['name'] for m in st.session_state.tables_metadata.values()]
         st.markdown("**Currently Processing Assets:**")
-        for _asset_name in selected_asset_names:
-            st.markdown(f"- `{_asset_name}`")
+        for _m in st.session_state.tables_metadata.values():
+            _loc = _table_location(_m)
+            st.markdown(f"- `{_m['name']}`" + (f" — {_loc}" if _loc else ""))
 
         # New AI Suggestion button in this tab
         _ai_perms = get_current_user_permissions()
@@ -2944,11 +2952,21 @@ def render_glossary_tab():
         merged_df = full_df.copy()
         changed = False
 
-        # Group by table_name and render one editor per table
-        tables = full_df['table_name'].unique() if 'table_name' in full_df.columns else ['']
-        for table in tables:
-            if 'table_name' in full_df.columns:
-                grp = full_df[full_df['table_name'] == table]
+        # One editor per table. Group by the table's unique id (table_guid), not its name,
+        # so tables with the same name in different databases/schemas stay separate.
+        _tables_meta = st.session_state.get('tables_metadata') or {}
+        _group_key = None
+        if 'table_guid' in full_df.columns or 'table_name' in full_df.columns:
+            _group_key = full_df.apply(lambda r: _cell_str(r, 'table_guid', 'table_name'), axis=1)
+        tables = list(dict.fromkeys(_group_key)) if _group_key is not None else ['']
+        _name_counts = {}
+        for _t in tables:
+            if _group_key is not None:
+                _n = _cell_str(full_df[_group_key == _t].iloc[0], 'table_name').upper()
+                _name_counts[_n] = _name_counts.get(_n, 0) + 1
+        for _gi, table in enumerate(tables):
+            if _group_key is not None:
+                grp = full_df[_group_key == table]
                 # Sort Table type to the top within each group
                 grp = grp.sort_values(
                     by='Type',
@@ -2959,11 +2977,18 @@ def render_glossary_tab():
             else:
                 tbl_idx = full_df.index.tolist()
 
-            label = table if table else "Unknown Table"
+            _first = full_df.loc[tbl_idx[0]] if tbl_idx else {}
+            _tname = _cell_str(_first, 'table_name') if tbl_idx else ""
+            label = _html.escape(_tname or "Unknown Table")
+            _loc = _table_location(_tables_meta.get(str(table)))
+            _loc_html = (f"<span style='font-weight:500;color:#6B7280;margin-left:10px;font-size:13px;'>"
+                         f"{_html.escape(_loc)}</span>") if _loc else ""
+            _dup_html = ("<span style='font-weight:500;color:#B45309;margin-left:10px;font-size:12px;'>"
+                         "same name as another selected table</span>") if _name_counts.get(_tname.upper(), 0) > 1 else ""
             st.markdown(
                 f"<div style='margin:18px 0 0 0;padding:9px 14px;"
                 f"background:#F3F4F6;color:#374151;"
-                f"border-radius:6px 6px 0 0;font-weight:700;font-size:14px;'>📋 {label}</div>",
+                f"border-radius:6px 6px 0 0;font-weight:700;font-size:14px;'>📋 {label}{_loc_html}{_dup_html}</div>",
                 unsafe_allow_html=True,
             )
 
@@ -2971,7 +2996,7 @@ def render_glossary_tab():
             _ver = st.session_state.get('glossary_df_version', 0)
             edited = st.data_editor(
                 full_df.loc[tbl_idx],
-                key=f"gloss_ed_{label}_v{_ver}",
+                key=f"gloss_ed_{_gi}_v{_ver}",
                 hide_index=True,
                 use_container_width=True,
                 column_config=_col_config,
