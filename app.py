@@ -3320,6 +3320,7 @@ def _register_rows_to_purview(rows_df, info_fields, selected_guid=None, mode="in
     lookup_cache = {}
     kept_desc, removed = [], {"terms": 0, "classifications": 0}
     on_column = {"domain": 0, "classic": 0}
+    column_fallback = ""   # why the last column fell back to the classic glossary
     classic = {"guid": glossary_guid}
 
     def _classic_assign(term_name, term_desc, entity_guid):
@@ -3405,9 +3406,12 @@ def _register_rows_to_purview(rows_df, info_fields, selected_guid=None, mode="in
                     # curation keep a domain-term link on the column; others only show classic terms
                     # there, so the classic glossary carries it.
                     is_column = table_guid != purview_entity_guid
-                    if is_column and connector.link_domain_term_to_column(final_term_guid, purview_entity_guid, note):
+                    if is_column and connector.link_domain_term_to_column(final_term_guid, purview_entity_guid,
+                                                                           note, table_guid=table_guid):
                         on_column["domain"] += 1
                     else:
+                        if is_column:
+                            column_fallback = connector.last_error
                         _classic_assign(term_name, term_desc, purview_entity_guid)
                         on_column["classic"] += 1
                     sent.append("Business Term")
@@ -3459,6 +3463,8 @@ def _register_rows_to_purview(rows_df, info_fields, selected_guid=None, mode="in
         if on_column["domain"] or on_column["classic"]:
             g_info += (f". Terms put on columns: {on_column['domain']} as domain terms, "
                        f"{on_column['classic']} through the classic glossary")
+        if on_column["classic"] and column_fallback:
+            g_info += f" (domain link not kept: {_html.escape(column_fallback[:300])})"
     elif glossary_name:
         g_info = f" in Purview Glossary '<b>{_html.escape(glossary_name)}</b>'"
     else:

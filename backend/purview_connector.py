@@ -612,12 +612,14 @@ class PurviewConnector:
     # UNIFIED CATALOG (governance-domain glossary terms)
     # =========================================================
     UC_API_VERSION = "2025-09-15-preview"
+    # Data Columns (each column has its own Unified Catalog id) arrived in this version
+    UC_COLUMNS_API_VERSION = "2026-03-20-preview"
 
-    def _uc(self, method, path, params=None, json=None):
+    def _uc(self, method, path, params=None, json=None, version=None):
         """Call the Unified Catalog API; returns the response (caller checks status)."""
         return requests.request(
             method, f"{self.base_url}/datagovernance/catalog/{path}", headers=self._headers(),
-            params={"api-version": self.UC_API_VERSION, **(params or {})}, json=json, timeout=30)
+            params={"api-version": version or self.UC_API_VERSION, **(params or {})}, json=json, timeout=30)
 
     def _uc_paged(self, path, params=None):
         out, skip = [], 0
@@ -702,20 +704,89 @@ class PurviewConnector:
     def update_domain_term_description(self, term, description):
         return self.update_domain_term(term, description=description)
 
-    def link_domain_term_to_column(self, term_id, column_guid, note=""):
+    def get_uc_column_id(self, column_guid, table_guid=None):
         """
-        Link a governance-domain term to a column (Data Map column GUID). Purview only keeps
-        this when the tenant has "asset curation" enabled; returns True only when the link
-        reads back from the term.
+        Unified Catalog data-column id for a Data Map column GUID, or None when the column is
+        not in the catalog (sets last_error when the lookup itself fails). A data column's own
+        id differs from its Data Map GUID, which is kept in source.columnId.
         """
-        def _linked():
+        filters = [{"sourceColumnId": {"eq": column_guid}}]
+        if table_guid and table_guid != column_guid:
+            filters.append({"sourceAssetId": {"eq": table_guid}})      # all columns of the table
+        for flt in filters:
+            skip = 0
+            while True:
+                r = self._uc("post", "dataColumns/query", version=self.UC_COLUMNS_API_VERSION,
+                             json={"filter": flt, "includingOrphans": True, "includeColumnDetails": True,
+                                   "skip": skip, "top": 100})
+                if r.status_code != 200:
+                    self.last_error = f"data column lookup failed (HTTP {r.status_code}): {r.text[:300]}"
+                    break
+                vals = r.json().get("value", [])
+                for col in vals:
+                    if (col.get("source") or {}).get("columnId") == column_guid:
+                        return col.get("id")
+                skip += len(vals)
+                if not vals or not r.json().get("nextLink"):
+                    break
+        return None
+
+    def _uc_related_ids(self, path, entity_type, version):
+        """Ids of the entities of one type related to a catalog entity (follows paging)."""
+        ids, skip = set(), 0
+        while True:
+            r = self._uc("get", f"{path}/relationships", {"entityType": entity_type, "skip": skip, "top": 100},
+                         version=version)
+            if r.status_code != 200:
+                return ids
+            vals = r.json().get("value", [])
+            ids |= {x.get("entityId") for x in vals}
+            skip += len(vals)
+            if not vals or not r.json().get("nextLink"):
+                return ids
+
+    def link_domain_term_to_column(self, term_id, column_guid, note="", table_guid=None):
+        """
+        Link a governance-domain term to a column (Data Map column GUID), so it shows on the
+        column. Returns True only when the link reads back from the term (sets last_error
+        otherwise).
+
+        First the column's Unified Catalog data-column id is looked up and linked with the
+        2026-03-20-preview API. If the column isn't in the catalog, the older link with the
+        Data Map GUID is tried, which Purview keeps only when the tenant has asset curation on.
+        """
+        self.last_error = ""
+        errors = []
+        uc_column = self.get_uc_column_id(column_guid, table_guid)
+        if uc_column:
+            v = self.UC_COLUMNS_API_VERSION
+
+            def _linked():
+                return (uc_column in self._uc_related_ids(f"terms/{term_id}", "DATACOLUMN", v)
+                        or term_id in self._uc_related_ids(f"dataColumns/{uc_column}", "TERM", v))
+            if _linked():
+                return True
+            r = self._uc("post", f"terms/{term_id}/relationships", {"entityType": "DATACOLUMN"}, version=v,
+                         json={"entityId": uc_column, "relationshipType": "Related", "description": note})
+            if r.status_code in (200, 201) and _linked():
+                return True
+            errors.append(f"data column {uc_column}: HTTP {r.status_code}: {r.text[:300]}"
+                          if r.status_code not in (200, 201) else
+                          f"data column {uc_column}: accepted but the link does not read back")
+        else:
+            errors.append(self.last_error or "the column is not a data column in the Unified Catalog")
+
+        def _linked_old():
             r = self._uc("get", f"terms/{term_id}/relationships", {"entityType": "DATACOLUMN"})
             return r.status_code == 200 and column_guid in {x.get("entityId") for x in r.json().get("value", [])}
-        if _linked():
+        if _linked_old():
             return True
         self._uc("post", f"terms/{term_id}/relationships", {"entityType": "DATACOLUMN"},
                  json={"entityId": column_guid, "relationshipType": "Related", "description": note})
-        return _linked()
+        if _linked_old():
+            return True
+        self.last_error = " | ".join(errors + ["Data Map column link not kept (asset curation off?)"])
+        return False
 
     def get_uc_asset_id(self, datamap_guid):
         """Unified Catalog data-asset id for a Data Map entity GUID, or None if it isn't in the catalog."""
