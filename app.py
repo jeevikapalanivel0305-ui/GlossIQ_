@@ -266,7 +266,7 @@ def _login_card_heading():
 
 
 def render_login_page():
-    """Login page: choose a project (passcode), then sign in with password or Microsoft."""
+    """Login page: choose a project (passcode), then sign in with email and password."""
     st.markdown(_LOGIN_CSS, unsafe_allow_html=True)
     hero, card = st.columns([1.08, 1], gap="large", vertical_alignment="center")
     with hero:
@@ -276,7 +276,7 @@ def render_login_page():
             title, sub = _login_card_heading()
             st.markdown(f'<div class="gq-card-head"><h2>{title}</h2><p>{sub}</p></div>', unsafe_allow_html=True)
             _render_login_card()
-        st.markdown('<div class="gq-legal">Microsoft sign-in creates new accounts as Contributors.</div>',
+        st.markdown('<div class="gq-legal">Access is limited to registered users of your organisation.</div>',
                     unsafe_allow_html=True)
 
 
@@ -327,7 +327,7 @@ def _render_login_card():
                 elif not rec:
                     st.error("No account with this email. Ask a GlossIQ admin to add you.")
                 elif not rec.get("password"):
-                    st.error("This account signs in with Microsoft. Use 'Sign in with Microsoft'.")
+                    st.error("This account has no password. Microsoft sign-in is currently unavailable; contact a GlossIQ admin.")
                 elif not ac.check_password(rec, password):
                     st.error("Incorrect email or password.")
                 else:
@@ -341,15 +341,6 @@ def _render_login_card():
                         _queue_cookie(_LOGIN_COOKIE, "", 0)
                     _sign_in(key, "Password")
                     st.rerun()
-
-        st.divider()
-        st.caption("New to GlossIQ? Sign in with Microsoft to create an account. New accounts start as Contributor.")
-        if st.button("Sign in or register with Microsoft", use_container_width=True,
-                     disabled=not _ms_configured(), help=None if _ms_configured()
-                     else "Microsoft sign-in is not configured for this deployment."):
-            st.login("microsoft")
-        if not _ms_configured():
-            st.caption("Microsoft sign-in is unavailable until it is configured by the app administrator.")
 
         if saved and _cookie(_LOGIN_COOKIE):
             if st.button("Forget the saved email and password", key="forget_login_btn", type="tertiary",
@@ -817,14 +808,6 @@ def _sync_cookies():
 
 
 # ── Sign-in, sign-out and the current user ───────────────────────────────────────────────────
-def _ms_configured():
-    """Microsoft sign-in is set up in secrets ([auth] + [auth.microsoft])."""
-    try:
-        return bool(((st.secrets.get("auth") or {}).get("microsoft") or {}).get("client_id"))
-    except Exception:
-        return False
-
-
 def _ms_logged_in():
     try:
         return bool(st.user.is_logged_in)
@@ -5308,8 +5291,7 @@ def render_rbac_tab():
     # ── Add user ─────────────────────────────────────────────────────────────
     with rbac_tab4:
         st.markdown("#### Add a user")
-        st.caption("People can register from the sign-in page with Microsoft (as Contributor). Leave the password "
-                   "empty for someone who will sign in with Microsoft.")
+        st.caption("Microsoft sign-in is currently unavailable. Add users here with a temporary password.")
         with st.form("add_user_form", clear_on_submit=True):
             new_user_email = st.text_input("Email", placeholder="e.g. john@company.com")
             new_user_display_name = st.text_input("Display name", placeholder="e.g. John D.")
