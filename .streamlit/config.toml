@@ -9,6 +9,10 @@ font = "sans serif"
 headless = true
 port = 8501
 enableCORS = false
+# Keep a session's work (search results, AI suggestions, edits) for 24 hours after the browser's
+# connection drops (idle or background tab, laptop asleep, network blip), so it is still there
+# when the tab reconnects. Streamlit's default is 120 seconds. A page refresh still starts fresh.
+disconnectedSessionTTL = 86400
 
 [browser]
 gatherUsageStats = false
