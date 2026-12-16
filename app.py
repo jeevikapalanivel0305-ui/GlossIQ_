@@ -23,6 +23,7 @@ from backend.ai_recommender import generate_glossary_suggestions
 from backend.internal_governance import generate_internal_governance
 from backend.governance_engine import GovernanceEngine
 from backend.persistence_manager import PersistenceManager, load_rbac, save_rbac
+from backend.user_store import UserStoreError
 from backend.workflow_manager import WorkflowManager, is_suggested
 from backend.semantic_search import semantic_search_glossary, keyword_search_glossary
 from backend import glossary_db
@@ -469,8 +470,17 @@ if 'uc_search_results' not in st.session_state:
     st.session_state.uc_search_results = []
 
 # ── RBAC: Role-Based Access Control configuration ─────────────────────────
+def _user_store_down(e):
+    st.error(f"GlossIQ can't load its user accounts right now. {e}")
+    st.caption("Check the [user_store] database settings in Streamlit secrets, then reload the page.")
+    st.stop()
+
+
 if 'rbac_users' not in st.session_state or 'rbac_roles' not in st.session_state:
-    _persisted_users, _persisted_roles = load_rbac()
+    try:
+        _persisted_users, _persisted_roles = load_rbac()
+    except UserStoreError as _e:
+        _user_store_down(_e)
     # Admin / Member / Contributor, legacy roles mapped, super admin present
     _persisted_users, _persisted_roles, _rbac_changed = ac.migrate(_persisted_users, _persisted_roles)
     if _rbac_changed:
@@ -5345,4 +5355,7 @@ def main():
         st.info(f"The '{tab}' module is currently under construction.")
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except UserStoreError as _e:
+        _user_store_down(_e)

@@ -2,6 +2,7 @@ import json
 import os
 from datetime import datetime
 
+from backend import user_store
 from backend.projects import ProjectPath
 
 MASTER_STORE = ProjectPath("glossary_master.json")   # per project
@@ -20,7 +21,10 @@ _DEFAULT_RBAC = {
 
 
 def _load_rbac_store():
-    """Load RBAC users and roles from persistent JSON file."""
+    """Load RBAC users and roles: from the SQL user store when [user_store] is set in secrets
+    (survives Streamlit Cloud restarts), otherwise from the JSON file."""
+    if user_store.enabled():
+        return user_store.load_rbac(RBAC_STORE)
     if not os.path.exists(RBAC_STORE):
         return None
     try:
@@ -31,7 +35,10 @@ def _load_rbac_store():
 
 
 def _save_rbac_store(users, roles):
-    """Save RBAC users and roles to persistent JSON file."""
+    """Save RBAC users and roles to the SQL user store if set, otherwise the JSON file."""
+    if user_store.enabled():
+        user_store.save_rbac(users, roles)
+        return
     os.makedirs(os.path.dirname(RBAC_STORE), exist_ok=True)
     with open(RBAC_STORE, 'w') as f:
         json.dump({"users": users, "roles": roles}, f, indent=4)
