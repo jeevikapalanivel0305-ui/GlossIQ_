@@ -196,7 +196,7 @@ MAX_TOKENS = "16384"
 streamlit run app.py
 ```
 
-Login: register on the login page or sign in with Microsoft, then choose a project and enter its passcode (ask an admin).
+Login: choose a project and enter its passcode (ask an admin), then sign in with a password or select **Sign in or register with Microsoft**. First-time Microsoft users are added automatically as Contributors; an Admin can later change their role in Access Control. The Microsoft button is enabled when the app's Streamlit authentication settings are configured.
 
 ---
 

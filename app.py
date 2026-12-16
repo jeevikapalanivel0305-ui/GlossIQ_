@@ -266,7 +266,7 @@ def _login_card_heading():
 
 
 def render_login_page():
-    """Login page: choose the project (passcode), then sign in with email + password."""
+    """Login page: choose a project (passcode), then sign in with password or Microsoft."""
     st.markdown(_LOGIN_CSS, unsafe_allow_html=True)
     hero, card = st.columns([1.08, 1], gap="large", vertical_alignment="center")
     with hero:
@@ -276,7 +276,7 @@ def render_login_page():
             title, sub = _login_card_heading()
             st.markdown(f'<div class="gq-card-head"><h2>{title}</h2><p>{sub}</p></div>', unsafe_allow_html=True)
             _render_login_card()
-        st.markdown('<div class="gq-legal">Access is limited to registered users of your organisation.</div>',
+        st.markdown('<div class="gq-legal">Microsoft sign-in creates new accounts as Contributors.</div>',
                     unsafe_allow_html=True)
 
 
@@ -285,7 +285,6 @@ def _render_login_card():
     if _err:
         st.error(_err)
 
-    # Accounts are added by an admin (Access Control); there is no self-registration.
     # Step 1: project. Back from Microsoft, the project chosen before leaving is in a cookie.
     proj = st.session_state.get("login_project")
     if not proj and _ms_logged_in():
@@ -342,6 +341,16 @@ def _render_login_card():
                         _queue_cookie(_LOGIN_COOKIE, "", 0)
                     _sign_in(key, "Password")
                     st.rerun()
+
+        st.divider()
+        st.caption("New to GlossIQ? Sign in with Microsoft to create an account. New accounts start as Contributor.")
+        if st.button("Sign in or register with Microsoft", use_container_width=True,
+                     disabled=not _ms_configured(), help=None if _ms_configured()
+                     else "Microsoft sign-in is not configured for this deployment."):
+            st.login("microsoft")
+        if not _ms_configured():
+            st.caption("Microsoft sign-in is unavailable until it is configured by the app administrator.")
+
         if saved and _cookie(_LOGIN_COOKIE):
             if st.button("Forget the saved email and password", key="forget_login_btn", type="tertiary",
                          icon=":material/delete:"):
@@ -832,7 +841,7 @@ def _ms_email():
 
 
 def _complete_microsoft_signin():
-    """Signed in with Microsoft: open the GlossIQ session for an existing account (no self-registration)."""
+    """Sign in or register the Microsoft-authenticated user, defaulting new accounts to Contributor."""
     email = _ms_email()
     if not email:
         st.error("Microsoft did not share an email address for this account.")
@@ -841,10 +850,9 @@ def _complete_microsoft_signin():
         return
     users, roles = load_rbac()
     if email not in users:
-        st.session_state["_login_error"] = f"{email} has no GlossIQ account. Ask a GlossIQ admin to add you."
-        st.session_state.pop("login_project", None)
-        st.logout()
-        return
+        name = st.user.get("name") or email
+        users[email] = ac.new_user(name, email, auth="microsoft")
+        save_rbac(users, roles)
     _sign_in(email, "Microsoft")
     st.rerun()
 
@@ -5300,7 +5308,7 @@ def render_rbac_tab():
     # ── Add user ─────────────────────────────────────────────────────────────
     with rbac_tab4:
         st.markdown("#### Add a user")
-        st.caption("People can also register themselves on the sign-in page (as Contributor). Leave the password "
+        st.caption("People can register from the sign-in page with Microsoft (as Contributor). Leave the password "
                    "empty for someone who will sign in with Microsoft.")
         with st.form("add_user_form", clear_on_submit=True):
             new_user_email = st.text_input("Email", placeholder="e.g. john@company.com")
