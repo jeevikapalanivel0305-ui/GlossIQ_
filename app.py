@@ -1338,9 +1338,11 @@ def _render_approval_queue(entries):
             } for e in active])
             # Only the information that was generated for this table
             visible = [c for c in df.columns if c != "term_id" and c not in not_generated]
+            _aq_key = f"aq_ed_{_safe_mermaid_id(tbl + '_' + tbl_loc)}_v{ver}"
+            df, _sa = _select_all_box(df, _aq_key)
             edited = st.data_editor(
                 df,
-                key=f"aq_ed_{_safe_mermaid_id(tbl + '_' + tbl_loc)}_v{ver}",
+                key=f"{_aq_key}_s{_sa}",
                 hide_index=True,
                 use_container_width=True,
                 column_order=visible,
@@ -2188,6 +2190,13 @@ def render_search_tab():
 
             # Use individual checkboxes for clear single-click selection
             current_selected = []
+            _all_q = [r.get('qualifiedName', '') for r in st.session_state.purview_search_results]
+
+            def _purview_set_all():
+                st.session_state.perm_cache['selected_table_ids'] = list(_all_q) if st.session_state.purview_sel_all else []
+
+            st.session_state.purview_sel_all = bool(_all_q) and all(q in saved_ids for q in _all_q)
+            st.checkbox("Select all", key="purview_sel_all", on_change=_purview_set_all)
             with st.container(key="asset_search_results"):
                 result_panel, _ = st.columns([0.94, 0.06])
                 with result_panel:
@@ -2332,10 +2341,11 @@ def render_search_tab():
             res_df = pd.DataFrame(res)
             saved_uc = st.session_state.perm_cache.get("uc_selected_tables", [])
             res_df["Select"] = res_df["full_name"].apply(lambda x: x in saved_uc)
+            res_df, _sa = _select_all_box(res_df, "uc_results_editor")
 
             edited_uc = st.data_editor(
                 res_df[["Select", "name", "catalog_name", "schema_name", "table_type", "full_name"]],
-                key="uc_results_editor",
+                key=f"uc_results_editor_s{_sa}",
                 hide_index=True,
                 use_container_width=True,
                 column_config={
@@ -2728,8 +2738,9 @@ def render_fabric_sql_tab():
             saved = set(st.session_state.get("fabric_sql_selected", []))
             df = pd.DataFrame(tables)
             df.insert(0, "Select", df["full_name"].isin(saved))
+            df, _sa = _select_all_box(df, "fabric_sql_editor")
             edited = st.data_editor(
-                df[["Select", "schema", "name", "table_type"]], key="fabric_sql_editor", hide_index=True,
+                df[["Select", "schema", "name", "table_type"]], key=f"fabric_sql_editor_s{_sa}", hide_index=True,
                 use_container_width=True, disabled=["schema", "name", "table_type"],
                 column_config={"Select": st.column_config.CheckboxColumn("Select"),
                                "schema": st.column_config.TextColumn("Schema"),
@@ -2995,6 +3006,24 @@ def render_glossary_tab():
 
             prev_state = {i: bool(full_df.at[i, 'Select']) for i in tbl_idx}
             _ver = st.session_state.get('glossary_df_version', 0)
+
+            def _gloss_set_all(on, idx=tuple(tbl_idx)):
+                g = st.session_state.glossary_df
+                for i in idx:
+                    was = bool(g.at[i, 'Select'])
+                    g.at[i, 'Select'] = on
+                    if 'Status' in g.columns:
+                        if on:
+                            g.at[i, 'Status'] = 'Accepted'
+                        elif g.at[i, 'Status'] == 'Accepted':
+                            g.at[i, 'Status'] = 'Pending'
+                    if was and not on:
+                        term_name = _cell_str(g.loc[i], 'Business Term', 'Original Name', 'Physical Term', 'related_column')
+                        if term_name:
+                            WorkflowManager.remove_from_queue_by_name(term_name)
+                st.session_state.glossary_df_version = st.session_state.get('glossary_df_version', 0) + 1
+
+            _select_all_box(full_df.loc[tbl_idx], f"gloss_sa_{_gi}_v{_ver}", on_toggle=_gloss_set_all)
             edited = st.data_editor(
                 full_df.loc[tbl_idx],
                 key=f"gloss_ed_{_gi}_v{_ver}",
@@ -3100,6 +3129,31 @@ def render_glossary_tab():
                     st.rerun()
                 else:
                     st.warning("No valid terms found in selection.")
+
+def _select_all_box(df, key, on_toggle=None):
+    """'Select all' tick box for a table that has a Select column.
+
+    Returns (df, n). df has every Select set to the box's value once the box has been used
+    (unless on_toggle handles it), and n should go into the data_editor key so the table
+    redraws with the new ticks. Single ticks made after that still work as before.
+    """
+    cb, val, ver = f"{key}__sa", f"{key}__sa_val", f"{key}__sa_ver"
+    if cb not in st.session_state:
+        st.session_state[cb] = (st.session_state[val] if st.session_state.get(val) is not None
+                                else bool(len(df)) and bool(df["Select"].astype(bool).all()))
+
+    def _flip():
+        st.session_state[val] = st.session_state[cb]
+        st.session_state[ver] = st.session_state.get(ver, 0) + 1
+        if on_toggle:
+            on_toggle(st.session_state[cb])
+
+    st.checkbox("Select all", key=cb, on_change=_flip, disabled=df.empty)
+    if on_toggle is None and st.session_state.get(val) is not None:
+        df = df.copy()
+        df["Select"] = bool(st.session_state[val])
+    return df, st.session_state.get(ver, 0)
+
 
 _HUB_INFO_OPTIONS = ["Business Term", "Description", "Classification"]
 _HUB_INFO_ICONS   = {"Business Term": "🏷️", "Description": "📝", "Classification": "🛡️"}
@@ -4016,9 +4070,14 @@ def render_master_glossary_tab():
                             unsafe_allow_html=True,
                         )
                         df_display = sub_df[display_cols] if display_cols else sub_df
+                        _hk = f"hub_view_{selected_guid}_{_safe_mermaid_id(tbl)}"
+                        if "Select" in df_display.columns:
+                            df_display, _sa = _select_all_box(df_display, _hk)
+                        else:
+                            _sa = 0
                         res_df = st.data_editor(
                             df_display,
-                            key=f"hub_view_{selected_guid}_{_safe_mermaid_id(tbl)}",
+                            key=f"{_hk}_s{_sa}",
                             hide_index=True,
                             use_container_width=True,
                             disabled=disabled_cols,
@@ -4043,9 +4102,13 @@ def render_master_glossary_tab():
                         unsafe_allow_html=True,
                     )
                     df_display = df_hist[display_cols] if display_cols else df_hist
+                    if "Select" in df_display.columns:
+                        df_display, _sa = _select_all_box(df_display, f"hub_view_{selected_guid}")
+                    else:
+                        _sa = 0
                     res_df = st.data_editor(
                         df_display,
-                        key=f"hub_view_{selected_guid}",
+                        key=f"hub_view_{selected_guid}_s{_sa}",
                         hide_index=True,
                         use_container_width=True,
                         disabled=disabled_cols,
@@ -4212,9 +4275,10 @@ def render_master_glossary_tab():
                         f'<span class="material-symbols-outlined" style="font-size:18px;">table_chart</span> <strong>{tbl}</strong></div>',
                         unsafe_allow_html=True,
                     )
+                    _sess_df, _sa = _select_all_box(df_tbl[_sess_display_cols], f"hub_session_view_{_safe_mermaid_id(tbl)}")
                     res_sess = st.data_editor(
-                        df_tbl[_sess_display_cols],
-                        key=f"hub_session_view_{_safe_mermaid_id(tbl)}",
+                        _sess_df,
+                        key=f"hub_session_view_{_safe_mermaid_id(tbl)}_s{_sa}",
                         use_container_width=True,
                         hide_index=True,
                         disabled=[c for c in _sess_display_cols if c != "Select"],
